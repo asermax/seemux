@@ -1409,8 +1409,13 @@ impl SessionManager {
 
     /// Save current session state for restoration on next launch.
     pub fn save_state(&self) {
-        let groups = self.sidebar.group_ids().iter().map(|(id, name, collapsed)| {
-            crate::config::SavedGroup { id: id.clone(), name: name.clone(), collapsed: *collapsed }
+        let groups = self.sidebar.group_ids().into_iter().map(|g| {
+            crate::config::SavedGroup {
+                id: g.id,
+                name: g.name,
+                collapsed: g.collapsed,
+                working_dir: g.working_dir,
+            }
         }).collect();
 
         let cwds = self.session_cwds.borrow();

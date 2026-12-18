@@ -169,6 +169,8 @@ pub struct SavedGroup {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -315,7 +317,12 @@ mod tests {
                 },
             ],
             groups: vec![
-                SavedGroup { id: "group1".to_string(), name: "Work".to_string(), collapsed: true },
+                SavedGroup {
+                    id: "group1".to_string(),
+                    name: "Work".to_string(),
+                    collapsed: true,
+                    working_dir: Some("/tmp/work".to_string()),
+                },
             ],
             active_session_index: Some(1),
         };
@@ -334,6 +341,26 @@ mod tests {
         assert_eq!(parsed.sessions[0].agent_binary, None);
         assert_eq!(parsed.sessions[1].agent_binary, Some("pi".to_string()));
         assert_eq!(parsed.active_session_index, Some(1));
+        assert_eq!(parsed.groups[0].working_dir.as_deref(), Some("/tmp/work"));
+    }
+
+    #[test]
+    fn saved_group_working_dir_omits_none_and_supports_legacy_json() {
+        let group_none = SavedGroup {
+            id: "g1".to_string(),
+            name: "Scratch".to_string(),
+            collapsed: false,
+            working_dir: None,
+        };
+        let json = serde_json::to_string(&group_none).unwrap();
+        assert!(!json.contains("working_dir"));
+
+        let legacy_json = r#"{"id":"g1","name":"Legacy","collapsed":true}"#;
+        let parsed: SavedGroup = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.id, "g1");
+        assert_eq!(parsed.name, "Legacy");
+        assert!(parsed.collapsed);
+        assert_eq!(parsed.working_dir, None);
     }
 
     #[test]

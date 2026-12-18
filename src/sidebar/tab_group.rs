@@ -127,6 +127,7 @@ pub struct TabGroupWidget {
     collapsed: Rc<Cell<bool>>,
     toggle_label: Label,
     name_label: Label,
+    dir_label: Label,
     status_dot: GtkBox,
     badge_label: Label,
     #[allow(clippy::type_complexity)]
@@ -145,12 +146,25 @@ impl TabGroupWidget {
 
         let toggle_label = Label::new(Some("\u{25bc}")); // ▼
         toggle_label.add_css_class("group-toggle");
+        toggle_label.set_valign(gtk4::Align::Center);
+
+        let title_box = GtkBox::new(Orientation::Vertical, 1);
+        title_box.set_hexpand(true);
+        title_box.set_valign(gtk4::Align::Center);
 
         let name_label = Label::new(Some(name));
         name_label.add_css_class("group-name");
-        name_label.set_hexpand(true);
         name_label.set_xalign(0.0);
         name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+        let dir_label = Label::new(None);
+        dir_label.add_css_class("group-dir-label");
+        dir_label.set_xalign(0.0);
+        dir_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
+        dir_label.set_visible(false);
+
+        title_box.append(&name_label);
+        title_box.append(&dir_label);
 
         let status_dot = GtkBox::new(Orientation::Horizontal, 0);
         status_dot.add_css_class("group-status-dot");
@@ -165,9 +179,10 @@ impl TabGroupWidget {
 
         let add_btn = Button::with_label("+");
         add_btn.add_css_class("group-add-btn");
+        add_btn.set_valign(gtk4::Align::Center);
 
         header.append(&toggle_label);
-        header.append(&name_label);
+        header.append(&title_box);
         header.append(&status_dot);
         header.append(&badge_label);
         header.append(&add_btn);
@@ -235,6 +250,7 @@ impl TabGroupWidget {
             collapsed,
             toggle_label,
             name_label,
+            dir_label,
             status_dot,
             badge_label,
             on_toggle,
@@ -251,6 +267,22 @@ impl TabGroupWidget {
 
     pub fn set_name(&self, name: &str) {
         self.name_label.set_text(name);
+    }
+
+    pub fn set_working_dir(&self, working_dir: Option<&str>) {
+        match working_dir.filter(|p| !p.trim().is_empty()) {
+            Some(path) => {
+                let display = crate::session::manager::display_path(path);
+                self.dir_label.set_text(&display);
+                self.dir_label.set_visible(true);
+                self.header.set_tooltip_text(Some(&display));
+            }
+            None => {
+                self.dir_label.set_text("");
+                self.dir_label.set_visible(false);
+                self.header.set_tooltip_text(None);
+            }
+        }
     }
 
     pub fn is_collapsed(&self) -> bool {
@@ -409,6 +441,7 @@ impl TabGroupWidget {
     pub fn setup_context_menu(&self, group_id: &str) {
         let menu = gio::Menu::new();
         menu.append(Some("Rename Group"), Some(&format!("win.group-rename('{group_id}')")));
+        menu.append(Some("Set Directory"), Some(&format!("win.group-set-dir('{group_id}')")));
         menu.append(Some("Delete Group"), Some(&format!("win.group-delete('{group_id}')")));
 
         let popover = PopoverMenu::from_model(Some(&menu));

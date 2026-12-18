@@ -317,6 +317,12 @@ list row:selected {{
     color: {text_muted};
 }}
 
+.group-dir-label {{
+    font-size: 9px;
+    font-weight: 400;
+    color: alpha({text_muted}, 0.75);
+}}
+
 .group-status-dot {{
     min-width: 7px;
     min-height: 7px;
@@ -444,6 +450,11 @@ window.dropdown-window {{
     padding: 16px;
 }}
 
+.overlay-error {{
+    color: {status_error};
+    font-size: 12px;
+}}
+
 /* Context menu */
 
 popover.menu contents {{
@@ -528,5 +539,14 @@ mod tests {
         assert!(css.contains("box-shadow: inset 0 -2px 0 0 #89b4fa;"));
         assert!(!css.contains("margin-top: 36px"));
         assert!(!css.contains("margin-bottom: 36px"));
+    }
+
+    #[test]
+    fn generate_css_styles_group_dir_label_subtly() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        assert!(css.contains(".group-dir-label"));
+        assert!(css.contains("font-size: 9px;"));
+        assert!(css.contains("color: alpha(#585b70, 0.75);"));
+        assert!(!css.contains(".group-dir-icon"));
     }
 }

@@ -89,7 +89,7 @@ fn cmd_create_group(
     ) {
         GroupResolution::Reuse(gid) => gid,
         GroupResolution::Create(placement) => {
-            crate::app::create_group_programmatic(name, placement, sidebar, manager, notification_store)
+            crate::app::create_group_programmatic(name, None, placement, sidebar, manager, notification_store)
         }
     };
 
