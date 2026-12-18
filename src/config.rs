@@ -227,7 +227,7 @@ fn state_path() -> PathBuf {
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("seemux")
+        .join(crate::runtime::dir_name())
         .join("sessions.json")
 }
 

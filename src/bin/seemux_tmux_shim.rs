@@ -20,7 +20,10 @@ fn main() -> ExitCode {
     };
 
     let socket_path = PathBuf::from(socket_path);
-    let runtime_dir = runtime_dir();
+    let runtime_dir = socket_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(runtime_dir);
     let pane_map_path = runtime_dir.join("pane-map.json");
     let pending_titles_path = runtime_dir.join("pending-titles.json");
 

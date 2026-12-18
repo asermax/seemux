@@ -28,7 +28,7 @@ use crate::tray::TrayHandle;
 pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let window = ApplicationWindow::builder()
         .application(app)
-        .title("seemux")
+        .title(crate::runtime::window_title())
         .default_width(1000)
         .default_height(700)
         .build();

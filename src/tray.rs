@@ -33,7 +33,7 @@ impl SeemuxTray {
 
 impl Tray for SeemuxTray {
     fn id(&self) -> String {
-        "seemux".into()
+        crate::runtime::dir_name()
     }
 
     fn title(&self) -> String {

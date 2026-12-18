@@ -25,8 +25,6 @@ use gtk4::Application;
 
 use app_state::AppState;
 
-const APP_ID: &str = "com.asermax.seemux";
-
 thread_local! {
     static APP_STATE: RefCell<Option<Rc<AppState>>> = const { RefCell::new(None) };
 }
@@ -50,7 +48,7 @@ fn main() -> glib::ExitCode {
     }
 
     let application = Application::builder()
-        .application_id(APP_ID)
+        .application_id(runtime::app_id())
         .build();
 
     application.connect_startup(move |_| {
