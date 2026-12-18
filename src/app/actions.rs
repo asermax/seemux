@@ -220,9 +220,10 @@ pub(crate) fn register_terminal_actions(
 
         let Some(parent_id) = mgr.borrow().active_id().map(|s| s.to_string()) else { return };
 
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| "/tmp".to_string());
-        let socket = format!("{runtime_dir}/seemux/nvim-{parent_id}.sock");
+        let socket = crate::runtime::runtime_dir()
+            .join(format!("nvim-{parent_id}.sock"))
+            .to_string_lossy()
+            .into_owned();
 
         // Try to reuse an existing editor for this parent terminal
         let reused = {
