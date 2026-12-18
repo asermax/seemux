@@ -34,15 +34,16 @@ pub(crate) fn register_tab_actions(
     window: &ApplicationWindow,
     manager: &Rc<RefCell<SessionManager>>,
     sidebar: &Rc<Sidebar>,
+    notification_store: &Rc<RefCell<NotificationStore>>,
     persistence: &Rc<StatePersistence>,
 ) {
     // tab-close
     let mgr = manager.clone();
+    let sidebar_close = sidebar.clone();
     let action = gio::SimpleAction::new("tab-close", Some(&String::static_variant_type()));
     action.connect_activate(move |_, param| {
         let Some(id) = param.and_then(|v| v.get::<String>()) else { return };
-        mgr.borrow_mut().destroy_session(&id);
-        super::refocus_terminal(&mgr);
+        super::request_close_session(&id, &mgr, &sidebar_close);
     });
     window.add_action(&action);
 
@@ -117,6 +118,60 @@ pub(crate) fn register_tab_actions(
                 p.mark_dirty();
             },
         );
+    });
+    window.add_action(&action);
+
+    // group-set-dir
+    let sidebar_dir = sidebar.clone();
+    let mgr_dir = manager.clone();
+    let persistence_dir = persistence.clone();
+    let action = gio::SimpleAction::new("group-set-dir", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+
+        let Some(overlay) = sidebar_dir.container.ancestor(Overlay::static_type())
+            .and_downcast::<Overlay>() else { return };
+
+        let current_dir = sidebar_dir.group_working_dir(&group_id);
+        let sidebar = sidebar_dir.clone();
+        let gid = group_id.clone();
+        let p = persistence_dir.clone();
+
+        super::dialogs::show_set_group_dir_overlay(
+            &overlay,
+            &mgr_dir,
+            current_dir.as_deref(),
+            move |new_dir| {
+                sidebar.set_group_working_dir(&gid, new_dir.as_deref());
+                p.mark_dirty();
+            },
+        );
+    });
+    window.add_action(&action);
+
+    // group-new-worktree
+    let sidebar_wt = sidebar.clone();
+    let mgr_wt = manager.clone();
+    let notif_wt = notification_store.clone();
+    let action = gio::SimpleAction::new("group-new-worktree", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+        super::open_new_worktree_tab(&group_id, &mgr_wt, &sidebar_wt, &notif_wt);
+    });
+    window.add_action(&action);
+
+    // group-toggle-worktree-mode
+    let sidebar_wt_mode = sidebar.clone();
+    let persistence_wt_mode = persistence.clone();
+    let action = gio::SimpleAction::new(
+        "group-toggle-worktree-mode",
+        Some(&String::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+        let enabled = !sidebar_wt_mode.group_worktree_mode(&group_id);
+        sidebar_wt_mode.set_group_worktree_mode(&group_id, enabled);
+        persistence_wt_mode.mark_dirty();
     });
     window.add_action(&action);
 }

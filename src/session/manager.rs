@@ -161,6 +161,25 @@ fn circular_offset(pos: usize, len: usize, forward: bool) -> usize {
     circular_offset_by(pos, len, 1, forward)
 }
 
+/// Pick the next visible session when stepping forward/backward.
+/// If `active_id` is hidden (inside a collapsed group), falls back to the first/last visible tab.
+fn next_visible_session<'a>(ordered: &'a [String], active_id: &str, forward: bool) -> Option<&'a str> {
+    if ordered.is_empty() {
+        return None;
+    }
+
+    if let Some(pos) = ordered.iter().position(|id| id == active_id) {
+        let target = circular_offset(pos, ordered.len(), forward);
+        return Some(ordered[target].as_str());
+    }
+
+    if forward {
+        ordered.first().map(String::as_str)
+    } else {
+        ordered.last().map(String::as_str)
+    }
+}
+
 /// Compute an offset index in a circular list.
 fn circular_offset_by(pos: usize, len: usize, offset: usize, forward: bool) -> usize {
     if forward { (pos + offset) % len } else { (pos + len - offset) % len }
@@ -260,7 +279,7 @@ impl SessionManager {
         self.on_browser_error = Some(Rc::new(f));
     }
 
-    fn notify_state_changed(&self) {
+    pub(crate) fn notify_state_changed(&self) {
         if let Some(ref callback) = self.on_state_changed {
             callback();
         }
@@ -467,6 +486,38 @@ impl SessionManager {
         &mut self, title: &str, cwd: Option<&str>, group_id: &str, argv: &[&str],
     ) -> String {
         self.create_session_inner(Some(title), cwd, group_id, SpawnAction::Command(argv))
+    }
+
+    /// Create a new shell session backed by a managed Git worktree.
+    pub fn create_worktree_session(
+        &mut self,
+        group_id: &str,
+        created: crate::worktree::CreatedWorktree,
+    ) -> String {
+        let id = self.create_session_in_group(None, Some(&created.working_dir), group_id);
+        self.set_session_worktree(&id, Some(created.info));
+        id
+    }
+
+    pub fn set_session_worktree(
+        &mut self,
+        session_id: &str,
+        worktree: Option<crate::worktree::WorktreeInfo>,
+    ) {
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            session.worktree = worktree;
+        }
+    }
+
+    pub fn session_worktree(&self, session_id: &str) -> Option<crate::worktree::WorktreeInfo> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.worktree.clone())
+    }
+
+    pub fn worktree_base_dir(&self) -> PathBuf {
+        crate::worktree::resolve_base_dir(self.config.borrow().worktree_base_dir.as_deref())
     }
 
     fn create_session_inner(
@@ -981,10 +1032,10 @@ impl SessionManager {
     pub fn switch_adjacent(&mut self, forward: bool) {
         let Some(active_id) = &self.active_id else { return };
         let ordered = self.sidebar.ordered_visible_session_ids();
-        let Some(pos) = ordered.iter().position(|id| id == active_id) else { return };
+        let Some(id) = next_visible_session(&ordered, active_id, forward).map(str::to_string) else {
+            return;
+        };
 
-        let target = circular_offset(pos, ordered.len(), forward);
-        let id = ordered[target].clone();
         self.switch_to(&id);
     }
 
@@ -993,14 +1044,29 @@ impl SessionManager {
         let Some(current_group) = self.sidebar.group_id_for_session(active_id) else { return };
 
         let group_order = self.sidebar.ordered_visible_group_ids();
-        let Some(gpos) = group_order.iter().position(|g| g == &current_group) else { return };
 
-        for offset in 1..group_order.len() {
-            let target = circular_offset_by(gpos, group_order.len(), offset, forward);
+        if let Some(gpos) = group_order.iter().position(|g| g == &current_group) {
+            for offset in 1..group_order.len() {
+                let target = circular_offset_by(gpos, group_order.len(), offset, forward);
 
-            if let Some(id) = self.sidebar.first_session_id_in_group(&group_order[target]) {
-                self.switch_to(&id);
-                return;
+                if let Some(id) = self.sidebar.first_session_id_in_group(&group_order[target]) {
+                    self.switch_to(&id);
+                    return;
+                }
+            }
+        } else if forward {
+            for gid in &group_order {
+                if let Some(id) = self.sidebar.first_session_id_in_group(gid) {
+                    self.switch_to(&id);
+                    return;
+                }
+            }
+        } else {
+            for gid in group_order.iter().rev() {
+                if let Some(id) = self.sidebar.first_session_id_in_group(gid) {
+                    self.switch_to(&id);
+                    return;
+                }
             }
         }
     }
@@ -1375,8 +1441,14 @@ impl SessionManager {
 
     /// Save current session state for restoration on next launch.
     pub fn save_state(&self) {
-        let groups = self.sidebar.group_ids().iter().map(|(id, name, collapsed)| {
-            crate::config::SavedGroup { id: id.clone(), name: name.clone(), collapsed: *collapsed }
+        let groups = self.sidebar.group_ids().into_iter().map(|g| {
+            crate::config::SavedGroup {
+                id: g.id,
+                name: g.name,
+                collapsed: g.collapsed,
+                working_dir: g.working_dir,
+                worktree_mode: g.worktree_mode,
+            }
         }).collect();
 
         let cwds = self.session_cwds.borrow();
@@ -1410,6 +1482,7 @@ impl SessionManager {
                     agent_provider: s.agent_provider.clone(),
                     agent_session_id: s.agent_session_id.clone(),
                     agent_binary: s.agent_binary.clone(),
+                    worktree: s.worktree.clone(),
                 })
             }).collect(),
             groups,
@@ -1612,5 +1685,21 @@ mod tests {
     #[test]
     fn normalize_url_trims_whitespace() {
         assert_eq!(normalize_url("  example.com  "), Some("https://example.com".to_string()));
+    }
+
+    #[test]
+    fn next_visible_session_cycles_when_active_is_visible() {
+        let ordered = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(next_visible_session(&ordered, "a", true), Some("b"));
+        assert_eq!(next_visible_session(&ordered, "c", true), Some("a"));
+        assert_eq!(next_visible_session(&ordered, "a", false), Some("c"));
+    }
+
+    #[test]
+    fn next_visible_session_falls_back_when_active_is_in_collapsed_group() {
+        let ordered = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(next_visible_session(&ordered, "hidden", true), Some("a"));
+        assert_eq!(next_visible_session(&ordered, "hidden", false), Some("c"));
+        assert_eq!(next_visible_session(&[], "hidden", true), None);
     }
 }

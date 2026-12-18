@@ -424,12 +424,12 @@ fn setup_common(
     persistence: &Rc<StatePersistence>,
     tray_handle: &TrayHandle,
 ) {
-    actions::register_tab_actions(window, manager, sidebar, persistence);
+    actions::register_tab_actions(window, manager, sidebar, notification_store, persistence);
     actions::register_terminal_actions(window, manager, sidebar, notification_store);
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 
-    // Wire notification changes to sidebar badge + preview updates + peek + tray
+    // Wire notification changes to sidebar badge + preview updates + tray
     let sidebar_for_notif = sidebar.clone();
     let tray = tray_handle.clone();
     notification_store.borrow_mut().set_on_change(move |session_id, count, latest, total| {
@@ -441,12 +441,6 @@ fn setup_common(
             None
         };
         sidebar_for_notif.update_notification_preview(session_id, preview);
-
-        if count > 0 {
-            sidebar_for_notif.peek_tab(session_id);
-        } else {
-            sidebar_for_notif.unpeek_tab(session_id);
-        }
 
         tray.update_count(total);
     });
@@ -591,9 +585,9 @@ pub(crate) fn wire_tab_lifecycle(
     });
 
     let mgr = manager.clone();
+    let sid_close = sidebar.clone();
     sidebar.wire_close_button(session_id, move |id| {
-        mgr.borrow_mut().destroy_session(&id);
-        refocus_terminal(&mgr);
+        request_close_session(&id, &mgr, &sid_close);
     });
 
     sidebar.setup_context_menu(session_id);
@@ -609,7 +603,19 @@ fn restore_sessions(
     let saved_state = SessionState::load();
 
     for group in &saved_state.groups {
-        register_group(&group.id, &group.name, GroupPlacement::End, sidebar, manager, notification_store);
+        register_group(
+            &group.id,
+            &group.name,
+            group.working_dir.as_deref(),
+            GroupPlacement::End,
+            sidebar,
+            manager,
+            notification_store,
+        );
+
+        if group.worktree_mode {
+            sidebar.set_group_worktree_mode(&group.id, true);
+        }
 
         if group.collapsed {
             sidebar.collapse_group(&group.id);
@@ -631,6 +637,9 @@ fn restore_sessions(
                 saved.agent_binary.as_deref(),
                 saved.agent_provider.as_deref(),
             );
+            if let Some(wt) = &saved.worktree {
+                manager.borrow_mut().set_session_worktree(&id, Some(wt.clone()));
+            }
             wire_tab_lifecycle(sidebar, manager, notification_store, &id);
         }
 
@@ -669,14 +678,26 @@ fn make_new_tab_action(
     Rc::new(move || {
         let mgr_ref = mgr.borrow();
 
-        let cwd = mgr_ref
-            .active_terminal_vte()
-            .and_then(|term| term.current_directory_uri())
-            .and_then(|uri| manager::path_from_file_uri(&uri));
-
         let group_id = mgr_ref.active_group_id()
             .unwrap_or(crate::session::DEFAULT_GROUP)
             .to_string();
+
+        if sidebar.group_worktree_mode(&group_id) && sidebar.group_working_dir(&group_id).is_some() {
+            drop(mgr_ref);
+            open_new_worktree_tab(&group_id, &mgr, &sidebar, &notif);
+            return;
+        }
+
+        let group_cwd = sidebar
+            .group_working_dir(&group_id)
+            .and_then(|dir| dialogs::resolve_existing_dir(Some(&dir)));
+
+        let cwd = group_cwd.or_else(|| {
+            mgr_ref
+                .active_terminal_vte()
+                .and_then(|term| term.current_directory_uri())
+                .and_then(|uri| manager::path_from_file_uri(&uri))
+        });
 
         drop(mgr_ref);
 
@@ -704,12 +725,34 @@ fn make_create_group_action(
         let notif = notif.clone();
 
         let mgr_for_overlay = mgr.clone();
-        dialogs::show_new_group_overlay(&overlay, &mgr_for_overlay, move |name| {
-            let group_id = create_group_programmatic(&name, GroupPlacement::End, &sid, &mgr, &notif);
+        dialogs::show_new_group_overlay(
+            &overlay,
+            &mgr_for_overlay,
+            move |name, working_dir, worktree_mode| {
+                let group_id = create_group_programmatic(
+                    &name,
+                    working_dir.as_deref(),
+                    GroupPlacement::End,
+                    &sid,
+                    &mgr,
+                    &notif,
+                );
 
-            let first_id = mgr.borrow_mut().create_session_in_group(None, None, &group_id);
-            wire_tab_lifecycle(&sid, &mgr, &notif, &first_id);
-        });
+                if worktree_mode {
+                    sid.set_group_worktree_mode(&group_id, true);
+                    mgr.borrow().notify_state_changed();
+                    open_new_worktree_tab(&group_id, &mgr, &sid, &notif);
+                } else {
+                    let resolved_dir = dialogs::resolve_existing_dir(working_dir.as_deref());
+                    let first_id = mgr.borrow_mut().create_session_in_group(
+                        None,
+                        resolved_dir.as_deref(),
+                        &group_id,
+                    );
+                    wire_tab_lifecycle(&sid, &mgr, &notif, &first_id);
+                }
+            },
+        );
     })
 }
 
@@ -719,17 +762,103 @@ pub(crate) fn refocus_terminal(manager: &Rc<RefCell<SessionManager>>) {
     }
 }
 
+/// Close a session tab, prompting for Keep/Remove when the session is backed by a managed Git worktree.
+pub(crate) fn request_close_session(
+    session_id: &str,
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+) {
+    let worktree = manager.borrow().session_worktree(session_id);
+    let Some(wt_info) = worktree else {
+        manager.borrow_mut().destroy_session(session_id);
+        refocus_terminal(manager);
+        return;
+    };
+
+    let Some(overlay) = sidebar
+        .container
+        .ancestor(Overlay::static_type())
+        .and_downcast::<Overlay>()
+    else {
+        manager.borrow_mut().destroy_session(session_id);
+        refocus_terminal(manager);
+        return;
+    };
+
+    let mgr = manager.clone();
+    let sid = session_id.to_string();
+    dialogs::show_close_worktree_overlay(&overlay, manager, wt_info, move || {
+        mgr.borrow_mut().destroy_session(&sid);
+    });
+}
+
+/// Open the quick "New Worktree Tab" overlay for `group_id` (falling back to the active
+/// terminal's CWD when invoked from a group without a configured directory).
+pub(crate) fn open_new_worktree_tab(
+    group_id: &str,
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+    notification_store: &Rc<RefCell<NotificationStore>>,
+) {
+    let Some(overlay) = sidebar
+        .container
+        .ancestor(Overlay::static_type())
+        .and_downcast::<Overlay>()
+    else {
+        return;
+    };
+
+    let group_dir = sidebar
+        .group_working_dir(group_id)
+        .and_then(|dir| dialogs::resolve_existing_dir(Some(&dir)))
+        .or_else(|| {
+            manager
+                .borrow()
+                .active_terminal_vte()
+                .and_then(|term| term.current_directory_uri())
+                .and_then(|uri| manager::path_from_file_uri(&uri))
+        });
+
+    let Some(dir) = group_dir else {
+        dialogs::show_info_overlay(
+            &overlay,
+            manager,
+            "New Worktree Tab",
+            "No directory is set for this group. Use 'Set Directory' on the group first.",
+        );
+        return;
+    };
+
+    let group_name = sidebar
+        .find_group_name(group_id)
+        .unwrap_or_else(|| "Sessions".to_string());
+
+    let mgr = manager.clone();
+    let sid = sidebar.clone();
+    let notif = notification_store.clone();
+    let gid = group_id.to_string();
+
+    dialogs::show_new_worktree_overlay(&overlay, manager, &group_name, &dir, move |created| {
+        if gid != crate::session::DEFAULT_GROUP {
+            sid.expand_group(&gid);
+        }
+        let id = mgr.borrow_mut().create_worktree_session(&gid, created);
+        wire_tab_lifecycle(&sid, &mgr, &notif, &id);
+    });
+}
+
 /// Create a named group programmatically (without the overlay dialog).
 /// Wires the group's "new tab" button and returns the group ID.
 pub(crate) fn create_group_programmatic(
     name: &str,
+    working_dir: Option<&str>,
     placement: GroupPlacement,
     sidebar: &Rc<Sidebar>,
     manager: &Rc<RefCell<SessionManager>>,
     notification_store: &Rc<RefCell<NotificationStore>>,
 ) -> String {
     let group_id = uuid::Uuid::new_v4().to_string();
-    register_group(&group_id, name, placement, sidebar, manager, notification_store);
+    register_group(&group_id, name, working_dir, placement, sidebar, manager, notification_store);
     group_id
 }
 
@@ -738,12 +867,13 @@ pub(crate) fn create_group_programmatic(
 fn register_group(
     group_id: &str,
     name: &str,
+    working_dir: Option<&str>,
     placement: GroupPlacement,
     sidebar: &Rc<Sidebar>,
     manager: &Rc<RefCell<SessionManager>>,
     notification_store: &Rc<RefCell<NotificationStore>>,
 ) {
-    sidebar.add_group(group_id, name, placement);
+    sidebar.add_group(group_id, name, working_dir, placement);
 
     let mgr = manager.clone();
     let sid = sidebar.clone();
@@ -752,8 +882,14 @@ fn register_group(
     let sid_expand = sidebar.clone();
     let gid_expand = group_id.to_string();
     sidebar.connect_group_new_tab(group_id, move |_| {
+        if sid.group_worktree_mode(&gid) && sid.group_working_dir(&gid).is_some() {
+            open_new_worktree_tab(&gid, &mgr, &sid, &notif);
+            return;
+        }
         sid_expand.expand_group(&gid_expand);
-        let id = mgr.borrow_mut().create_session_in_group(None, None, &gid);
+        let group_dir = sid.group_working_dir(&gid);
+        let resolved_dir = dialogs::resolve_existing_dir(group_dir.as_deref());
+        let id = mgr.borrow_mut().create_session_in_group(None, resolved_dir.as_deref(), &gid);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
     });
 }
