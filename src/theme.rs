@@ -286,6 +286,14 @@ list row:selected {{
     padding: 4px 12px;
 }}
 
+.tab-group-header.group-has-active {{
+    box-shadow: inset 3px 0 0 {accent};
+}}
+
+.tab-group-header.group-has-active .group-name {{
+    color: {text_primary};
+}}
+
 .tab-group-list {{
     margin-left: 18px;
     padding-left: 4px;
@@ -307,6 +315,33 @@ list row:selected {{
     font-weight: 600;
     letter-spacing: 0.5px;
     color: {text_muted};
+}}
+
+.group-status-dot {{
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    margin-right: 2px;
+}}
+
+.group-status-dot--error {{
+    background-color: {status_error};
+}}
+
+.group-status-dot--needs-input {{
+    background-color: {status_needs_input};
+}}
+
+.group-status-dot--running {{
+    background-color: {status_running};
+}}
+
+.group-status-dot--completed {{
+    background-color: {status_completed};
+}}
+
+.group-notification-badge {{
+    margin-right: 2px;
 }}
 
 .group-add-btn {{

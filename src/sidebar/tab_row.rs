@@ -27,7 +27,6 @@ pub struct TabRow {
     index_label: Label,
     close_btn: Button,
     pr_url: Rc<RefCell<Option<String>>>,
-    peeking: Cell<bool>,
     status: Cell<SessionStatus>,
     badge_count: Cell<u32>,
 }
@@ -190,7 +189,6 @@ impl TabRow {
             index_label,
             close_btn,
             pr_url,
-            peeking: Cell::new(false),
             status: Cell::new(SessionStatus::Idle),
             badge_count: Cell::new(0),
         }
@@ -206,14 +204,6 @@ impl TabRow {
         } else {
             self.container.remove_css_class("active");
         }
-    }
-
-    pub fn is_peeking(&self) -> bool {
-        self.peeking.get()
-    }
-
-    pub fn set_peeking(&self, val: bool) {
-        self.peeking.set(val);
     }
 
     pub fn is_active(&self) -> bool {
@@ -297,8 +287,8 @@ impl TabRow {
         }
     }
 
-    pub fn has_badge(&self) -> bool {
-        self.badge_label.is_visible()
+    pub fn badge_count(&self) -> u32 {
+        self.badge_count.get()
     }
 
     pub fn set_index_visible(&self, index: Option<u32>) {
@@ -329,14 +319,6 @@ impl TabRow {
 
     pub fn status(&self) -> SessionStatus {
         self.status.get()
-    }
-
-    pub fn is_running(&self) -> bool {
-        !matches!(self.status.get(), SessionStatus::Idle | SessionStatus::Exited)
-    }
-
-    pub fn should_peek(&self) -> bool {
-        self.is_active() || self.has_badge() || self.is_running()
     }
 
     pub fn set_status(&self, status: &SessionStatus) {

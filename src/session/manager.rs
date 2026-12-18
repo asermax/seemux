@@ -161,6 +161,25 @@ fn circular_offset(pos: usize, len: usize, forward: bool) -> usize {
     circular_offset_by(pos, len, 1, forward)
 }
 
+/// Pick the next visible session when stepping forward/backward.
+/// If `active_id` is hidden (inside a collapsed group), falls back to the first/last visible tab.
+fn next_visible_session<'a>(ordered: &'a [String], active_id: &str, forward: bool) -> Option<&'a str> {
+    if ordered.is_empty() {
+        return None;
+    }
+
+    if let Some(pos) = ordered.iter().position(|id| id == active_id) {
+        let target = circular_offset(pos, ordered.len(), forward);
+        return Some(ordered[target].as_str());
+    }
+
+    if forward {
+        ordered.first().map(String::as_str)
+    } else {
+        ordered.last().map(String::as_str)
+    }
+}
+
 /// Compute an offset index in a circular list.
 fn circular_offset_by(pos: usize, len: usize, offset: usize, forward: bool) -> usize {
     if forward { (pos + offset) % len } else { (pos + len - offset) % len }
@@ -981,10 +1000,10 @@ impl SessionManager {
     pub fn switch_adjacent(&mut self, forward: bool) {
         let Some(active_id) = &self.active_id else { return };
         let ordered = self.sidebar.ordered_visible_session_ids();
-        let Some(pos) = ordered.iter().position(|id| id == active_id) else { return };
+        let Some(id) = next_visible_session(&ordered, active_id, forward).map(str::to_string) else {
+            return;
+        };
 
-        let target = circular_offset(pos, ordered.len(), forward);
-        let id = ordered[target].clone();
         self.switch_to(&id);
     }
 
@@ -993,14 +1012,29 @@ impl SessionManager {
         let Some(current_group) = self.sidebar.group_id_for_session(active_id) else { return };
 
         let group_order = self.sidebar.ordered_visible_group_ids();
-        let Some(gpos) = group_order.iter().position(|g| g == &current_group) else { return };
 
-        for offset in 1..group_order.len() {
-            let target = circular_offset_by(gpos, group_order.len(), offset, forward);
+        if let Some(gpos) = group_order.iter().position(|g| g == &current_group) {
+            for offset in 1..group_order.len() {
+                let target = circular_offset_by(gpos, group_order.len(), offset, forward);
 
-            if let Some(id) = self.sidebar.first_session_id_in_group(&group_order[target]) {
-                self.switch_to(&id);
-                return;
+                if let Some(id) = self.sidebar.first_session_id_in_group(&group_order[target]) {
+                    self.switch_to(&id);
+                    return;
+                }
+            }
+        } else if forward {
+            for gid in &group_order {
+                if let Some(id) = self.sidebar.first_session_id_in_group(gid) {
+                    self.switch_to(&id);
+                    return;
+                }
+            }
+        } else {
+            for gid in group_order.iter().rev() {
+                if let Some(id) = self.sidebar.first_session_id_in_group(gid) {
+                    self.switch_to(&id);
+                    return;
+                }
             }
         }
     }
@@ -1612,5 +1646,21 @@ mod tests {
     #[test]
     fn normalize_url_trims_whitespace() {
         assert_eq!(normalize_url("  example.com  "), Some("https://example.com".to_string()));
+    }
+
+    #[test]
+    fn next_visible_session_cycles_when_active_is_visible() {
+        let ordered = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(next_visible_session(&ordered, "a", true), Some("b"));
+        assert_eq!(next_visible_session(&ordered, "c", true), Some("a"));
+        assert_eq!(next_visible_session(&ordered, "a", false), Some("c"));
+    }
+
+    #[test]
+    fn next_visible_session_falls_back_when_active_is_in_collapsed_group() {
+        let ordered = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(next_visible_session(&ordered, "hidden", true), Some("a"));
+        assert_eq!(next_visible_session(&ordered, "hidden", false), Some("c"));
+        assert_eq!(next_visible_session(&[], "hidden", true), None);
     }
 }

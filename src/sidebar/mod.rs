@@ -14,7 +14,7 @@ use gtk4::glib;
 use crate::session::{Session, DEFAULT_GROUP};
 use crate::theme::ColorScheme;
 use collapsed_bar::{CollapsedBar, COLLAPSED_WIDTH};
-use tab_group::TabGroupWidget;
+use tab_group::{aggregate_group_summary, GroupSummary, TabGroupWidget};
 use tab_row::TabRow;
 
 const EXPANDED_MIN_WIDTH: i32 = 120;
@@ -367,6 +367,7 @@ impl Sidebar {
                 list.insert(row.widget(), 0);
             }
 
+            let old_group = current_group.clone();
             *current_group = target_group.clone();
             drop(rows_ref);
 
@@ -376,6 +377,13 @@ impl Sidebar {
                 && let Some(gw) = group_widgets.borrow().get(target_group.as_str()) {
                     gw.expand();
                 }
+
+            {
+                let rows_ref = rows.borrow();
+                let widgets_ref = group_widgets.borrow();
+                update_group_summary(&old_group, &rows_ref, &widgets_ref);
+                update_group_summary(&target_group, &rows_ref, &widgets_ref);
+            }
 
             if let Some(ref callback) = *on_moved.borrow() {
                 callback(session_id, target_group.clone(), 0);
@@ -687,6 +695,13 @@ impl Sidebar {
                     gw.expand();
                 }
 
+            {
+                let rows_ref = rows.borrow();
+                let widgets_ref = group_widgets.borrow();
+                update_group_summary(&current_group_str, &rows_ref, &widgets_ref);
+                update_group_summary(&target_group, &rows_ref, &widgets_ref);
+            }
+
             if let Some(ref callback) = *on_moved.borrow() {
                 callback(dragged_id, target_group, insert_index);
             }
@@ -724,6 +739,8 @@ impl Sidebar {
             (tab_row, session.group_id.clone()),
         );
 
+        self.refresh_group_summary(&session.group_id);
+
         self.collapsed_bar.add_dot(
             &session.id,
             crate::session::SessionStatus::Idle,
@@ -745,23 +762,24 @@ impl Sidebar {
             }
 
         new_list.append(row.widget());
+        let old_group = current_group.clone();
         *current_group = new_group_id.to_string();
+        drop(rows);
+
+        self.refresh_group_summary(&old_group);
+        self.refresh_group_summary(new_group_id);
     }
 
     pub fn remove_tab(&self, session_id: &str) {
         let removed = self.rows.borrow_mut().remove(session_id);
 
         if let Some((row, group_id)) = removed {
-            let was_peeking = row.is_peeking();
-
             if let Some(parent) = row.widget().parent()
                 && let Some(list) = self.list_for_group(&group_id) {
                     list.remove(&parent);
                 }
 
-            if was_peeking {
-                self.reconcile_group_peek(&group_id);
-            }
+            self.refresh_group_summary(&group_id);
         }
 
         self.collapsed_bar.remove_dot(session_id);
@@ -769,44 +787,27 @@ impl Sidebar {
 
     pub fn set_active(&self, session_id: &str) {
         let rows = self.rows.borrow();
-
-        // Find previously active row: if it was peeking, clear its peek
-        let mut groups_to_reconcile = Vec::new();
+        let mut groups_to_refresh = Vec::new();
 
         for (id, (row, group_id)) in rows.iter() {
             let was_active = row.is_active();
-            row.set_active(id == session_id);
+            let is_now_active = id == session_id;
+            row.set_active(is_now_active);
 
-            if was_active && id != session_id && row.is_peeking()
-                && !row.should_peek()
-            {
-                row.set_peeking(false);
-                groups_to_reconcile.push(group_id.clone());
+            if was_active != is_now_active && *group_id != DEFAULT_GROUP {
+                groups_to_refresh.push(group_id.clone());
             }
         }
-
-        // If the new active tab is in a collapsed group, peek it
-        if let Some((row, group_id)) = rows.get(session_id)
-            && *group_id != DEFAULT_GROUP
-                && self.group_widgets.borrow().get(group_id.as_str()).is_some_and(|gw| gw.is_collapsed())
-            {
-                row.set_peeking(true);
-                groups_to_reconcile.push(group_id.clone());
-            }
 
         drop(rows);
 
-        for gid in &groups_to_reconcile {
-            self.reconcile_group_peek_only(gid);
-        }
-
-        if !groups_to_reconcile.is_empty() {
-            self.refresh_collapsed_bar();
+        for gid in &groups_to_refresh {
+            self.refresh_group_summary(gid);
         }
 
         self.collapsed_bar.update_active(session_id, true);
 
-        // Defer scroll-into-view until GTK has processed layout changes (peek toggles)
+        // Defer scroll-into-view until GTK has processed layout changes
         let collapsed = self.collapsed.clone();
         let rows = self.rows.clone();
         let scroll = self.scroll.clone();
@@ -862,25 +863,30 @@ impl Sidebar {
     }
 
     pub fn update_badge(&self, session_id: &str, count: u32) {
-        if let Some((row, _)) = self.rows.borrow().get(session_id) {
+        let group_id = if let Some((row, gid)) = self.rows.borrow().get(session_id) {
             row.set_badge_count(count);
+            Some(gid.clone())
+        } else {
+            None
+        };
+
+        if let Some(gid) = group_id {
+            self.refresh_group_summary(&gid);
         }
     }
 
     pub fn update_status(&self, session_id: &str, status: &crate::session::SessionStatus) {
-        let is_running = if let Some((row, _)) = self.rows.borrow().get(session_id) {
+        let group_id = if let Some((row, gid)) = self.rows.borrow().get(session_id) {
             row.set_status(status);
-            row.is_running()
+            Some(gid.clone())
         } else {
-            false
+            None
         };
 
         self.collapsed_bar.update_status(session_id, status);
 
-        if is_running {
-            self.peek_tab(session_id);
-        } else {
-            self.unpeek_tab(session_id);
+        if let Some(gid) = group_id {
+            self.refresh_group_summary(&gid);
         }
     }
 
@@ -962,7 +968,7 @@ impl Sidebar {
         group_widget.setup_context_menu(id);
         group_widget.setup_drag_source(self.dragging_group_id.clone());
 
-        // Handle peek state when toggling group collapse
+        // Refresh aggregated header indicators when toggling group collapse
         let rows_for_toggle = self.rows.clone();
         let gid_for_toggle = id.to_string();
         let group_widgets_for_toggle = self.group_widgets.clone();
@@ -970,28 +976,11 @@ impl Sidebar {
         let on_expanded = self.on_group_expanded.clone();
         let gid_for_expand = id.to_string();
         group_widget.set_on_toggle(move |collapsed| {
-            let rows = rows_for_toggle.borrow();
-
-            if collapsed {
-                // Collapsing: peek the active tab and tabs with unread notifications
-                for (row, gid) in rows.values() {
-                    if *gid == gid_for_toggle && row.should_peek() {
-                        row.set_peeking(true);
-                    }
-                }
-
+            {
+                let rows = rows_for_toggle.borrow();
                 let group_widgets = group_widgets_for_toggle.borrow();
-                reconcile_peek_for_group(&gid_for_toggle, &rows, &group_widgets);
-            } else {
-                // Expanding: clear peek flags
-                for (row, gid) in rows.values() {
-                    if *gid == gid_for_toggle && row.is_peeking() {
-                        row.set_peeking(false);
-                    }
-                }
+                update_group_summary(&gid_for_toggle, &rows, &group_widgets);
             }
-
-            drop(rows);
 
             if let Some(ref callback) = *on_visibility.borrow() {
                 callback();
@@ -1106,58 +1095,15 @@ impl Sidebar {
         self.group_widgets.borrow().get(group_id).is_some_and(|gw| gw.is_collapsed())
     }
 
-    /// Make a single tab "peek" out of its collapsed group.
-    pub fn peek_tab(&self, session_id: &str) {
-        let rows = self.rows.borrow();
-        let Some((row, group_id)) = rows.get(session_id) else { return };
-
-        if *group_id == DEFAULT_GROUP {
-            return;
-        }
-
-        let group_id = group_id.clone();
-
-        if !self.group_widgets.borrow().get(&group_id).is_some_and(|gw| gw.is_collapsed()) {
-            return;
-        }
-
-        row.set_peeking(true);
-        drop(rows);
-        self.reconcile_group_peek(&group_id);
-    }
-
-    /// Remove peek state from a tab (skips the active tab, whose peek is managed by `set_active`).
-    pub fn unpeek_tab(&self, session_id: &str) {
-        let rows = self.rows.borrow();
-        let Some((row, group_id)) = rows.get(session_id) else { return };
-
-        if !row.is_peeking() || row.should_peek() {
-            return;
-        }
-
-        let group_id = group_id.clone();
-        row.set_peeking(false);
-        drop(rows);
-        self.reconcile_group_peek(&group_id);
-    }
-
-    /// Reconcile a collapsed group's list_box visibility based on peek state of its rows.
-    /// Also refreshes the collapsed bar if the sidebar is collapsed.
-    fn reconcile_group_peek(&self, group_id: &str) {
-        self.reconcile_group_peek_only(group_id);
-        self.refresh_collapsed_bar();
-    }
-
-    /// Reconcile without refreshing the collapsed bar.
-    /// Use when batching multiple reconciliations — call `refresh_collapsed_bar` once after.
-    fn reconcile_group_peek_only(&self, group_id: &str) {
+    /// Recompute and apply the aggregated header summary for a named group.
+    fn refresh_group_summary(&self, group_id: &str) {
         if group_id == DEFAULT_GROUP {
             return;
         }
 
         let rows = self.rows.borrow();
         let group_widgets = self.group_widgets.borrow();
-        reconcile_peek_for_group(group_id, &rows, &group_widgets);
+        update_group_summary(group_id, &rows, &group_widgets);
     }
 
     pub fn connect_group_new_tab<F: Fn(String) + Clone + 'static>(&self, group_id: &str, f: F) {
@@ -1183,22 +1129,17 @@ impl Sidebar {
         }).collect()
     }
 
-    /// Return visible session IDs (skipping collapsed groups, but including peeked tabs) in sidebar order.
+    /// Return visible session IDs (skipping collapsed groups) in sidebar order.
     pub fn ordered_visible_session_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
 
         collect_ids_from_list(&self.default_list, &mut ids);
 
-        let rows = self.rows.borrow();
-
         for entry in self.groups.borrow().iter() {
-            if let Some(gw) = self.group_widgets.borrow().get(&entry.id) {
-                if !gw.is_collapsed() {
-                    collect_ids_from_list(&gw.list_box, &mut ids);
-                } else {
-                    // Include peeking tabs from collapsed groups
-                    collect_peeking_ids_from_list(&gw.list_box, &rows, &mut ids);
-                }
+            if let Some(gw) = self.group_widgets.borrow().get(&entry.id)
+                && !gw.is_collapsed()
+            {
+                collect_ids_from_list(&gw.list_box, &mut ids);
             }
         }
 
@@ -1292,44 +1233,29 @@ impl Sidebar {
     }
 }
 
-/// Reconcile a collapsed group's list_box visibility based on peek state of its rows.
-/// Shared between `Sidebar::reconcile_group_peek` and the group toggle callback.
-fn reconcile_peek_for_group(
+/// Recompute and apply the aggregated header indicators for a named group.
+fn update_group_summary(
     group_id: &str,
     rows: &HashMap<String, (TabRow, String)>,
     group_widgets: &HashMap<String, Rc<TabGroupWidget>>,
 ) {
-    let Some(gw) = group_widgets.get(group_id) else { return };
-
-    if !gw.is_collapsed() {
+    if group_id == DEFAULT_GROUP {
         return;
     }
 
-    // Single pass: set per-row visibility and track whether any row is peeking
-    let mut has_peeking = false;
-    let mut idx = 0;
+    let Some(gw) = group_widgets.get(group_id) else { return };
 
-    while let Some(list_row) = gw.list_box.row_at_index(idx) {
-        if let Some(child) = list_row.child() {
-            let sid = child.widget_name().to_string();
-            let is_peeking = rows.get(&sid).is_some_and(|(r, _)| r.is_peeking());
-
-            if is_peeking {
-                has_peeking = true;
-            }
-
-            list_row.set_visible(is_peeking);
-        }
-
-        idx += 1;
+    if !gw.is_collapsed() {
+        gw.set_summary(GroupSummary::default());
+        return;
     }
 
-    if has_peeking {
-        gw.list_box.set_visible(true);
-    } else {
-        gw.restore_all_row_visibility();
-        gw.list_box.set_visible(false);
-    }
+    let summary = aggregate_group_summary(
+        rows.values()
+            .filter(|(_, gid)| gid == group_id)
+            .map(|(row, _)| (row.badge_count(), row.status(), row.is_active())),
+    );
+    gw.set_summary(summary);
 }
 
 fn collect_ids_from_list(list: &ListBox, ids: &mut Vec<String>) {
@@ -1338,27 +1264,6 @@ fn collect_ids_from_list(list: &ListBox, ids: &mut Vec<String>) {
     while let Some(row) = list.row_at_index(idx) {
         if let Some(child) = row.child() {
             ids.push(child.widget_name().to_string());
-        }
-
-        idx += 1;
-    }
-}
-
-/// Collect session IDs of peeking tabs from a ListBox.
-fn collect_peeking_ids_from_list(
-    list: &ListBox,
-    rows: &HashMap<String, (TabRow, String)>,
-    ids: &mut Vec<String>,
-) {
-    let mut idx = 0;
-
-    while let Some(row) = list.row_at_index(idx) {
-        if let Some(child) = row.child() {
-            let sid = child.widget_name().to_string();
-
-            if rows.get(&sid).is_some_and(|(r, _)| r.is_peeking()) {
-                ids.push(sid);
-            }
         }
 
         idx += 1;
@@ -1467,6 +1372,7 @@ fn move_tab_append_to_group(
         list.append(row.widget());
     }
 
+    let old_group = current_group.clone();
     *current_group = target_group.to_string();
     drop(rows_ref);
 
@@ -1474,6 +1380,13 @@ fn move_tab_append_to_group(
         && let Some(gw) = group_widgets.borrow().get(target_group)
     {
         gw.expand();
+    }
+
+    {
+        let rows_ref = rows.borrow();
+        let widgets_ref = group_widgets.borrow();
+        update_group_summary(&old_group, &rows_ref, &widgets_ref);
+        update_group_summary(target_group, &rows_ref, &widgets_ref);
     }
 
     if let Some(ref callback) = *on_moved.borrow() {

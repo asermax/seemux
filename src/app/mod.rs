@@ -429,7 +429,7 @@ fn setup_common(
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 
-    // Wire notification changes to sidebar badge + preview updates + peek + tray
+    // Wire notification changes to sidebar badge + preview updates + tray
     let sidebar_for_notif = sidebar.clone();
     let tray = tray_handle.clone();
     notification_store.borrow_mut().set_on_change(move |session_id, count, latest, total| {
@@ -441,12 +441,6 @@ fn setup_common(
             None
         };
         sidebar_for_notif.update_notification_preview(session_id, preview);
-
-        if count > 0 {
-            sidebar_for_notif.peek_tab(session_id);
-        } else {
-            sidebar_for_notif.unpeek_tab(session_id);
-        }
 
         tray.update_count(total);
     });
