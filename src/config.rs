@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ pub struct Config {
     pub browser_zoom: f32,
     #[serde(default)]
     pub enable_emoji_sequences: bool,
+    /// Optional per-provider launch command overrides used when resuming agent sessions
+    /// (e.g., `[agent_commands]\nclaude = "wrapper claude"\nopencode = "wrapper opencode"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_commands: BTreeMap<String, String>,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -69,6 +74,7 @@ impl Default for Config {
             claude_aliases: default_claude_aliases(),
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
+            agent_commands: BTreeMap::new(),
         }
     }
 }
@@ -146,6 +152,8 @@ impl Default for SavedSplitNode {
     }
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 /// Session state saved/restored across restarts
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedSession {
@@ -161,6 +169,10 @@ pub struct SavedSession {
     pub agent_session_id: Option<String>,
     #[serde(default, alias = "claude_binary")]
     pub agent_binary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_continue: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +276,10 @@ mod tests {
             claude_aliases: vec!["claude".to_string()],
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
+            agent_commands: BTreeMap::from([
+                ("claude".to_string(), "wrapper claude".to_string()),
+                ("opencode".to_string(), "wrapper opencode".to_string()),
+            ]),
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -273,6 +289,14 @@ mod tests {
         assert_eq!(parsed.font_size, 14);
         assert_eq!(parsed.scrollback_lines, 5000);
         assert_eq!(parsed.sidebar_width, 250);
+        assert_eq!(
+            parsed.agent_commands.get("claude").map(String::as_str),
+            Some("wrapper claude"),
+        );
+        assert_eq!(
+            parsed.agent_commands.get("opencode").map(String::as_str),
+            Some("wrapper opencode"),
+        );
     }
 
     #[test]
@@ -299,6 +323,8 @@ mod tests {
                     agent_provider: Some("claude".to_string()),
                     agent_session_id: Some("abc-123".to_string()),
                     agent_binary: None,
+                    agent_args: vec!["--dangerously-skip-permissions".to_string()],
+                    agent_continue: false,
                 },
                 SavedSession {
                     title: "Tab 2".to_string(),
@@ -312,6 +338,8 @@ mod tests {
                     agent_provider: Some("pi".to_string()),
                     agent_session_id: None,
                     agent_binary: Some("pi".to_string()),
+                    agent_args: Vec::new(),
+                    agent_continue: false,
                 },
             ],
             groups: vec![
@@ -332,7 +360,10 @@ mod tests {
         assert_eq!(parsed.sessions[1].agent_provider, Some("pi".to_string()));
         assert_eq!(parsed.sessions[1].agent_session_id, None);
         assert_eq!(parsed.sessions[0].agent_binary, None);
+        assert_eq!(parsed.sessions[0].agent_args, vec!["--dangerously-skip-permissions".to_string()]);
+        assert!(!parsed.sessions[0].agent_continue);
         assert_eq!(parsed.sessions[1].agent_binary, Some("pi".to_string()));
+        assert!(parsed.sessions[1].agent_args.is_empty());
         assert_eq!(parsed.active_session_index, Some(1));
     }
 
@@ -432,5 +463,39 @@ mod tests {
         assert!(serialized.contains("\"agent_provider\":\"claude\""));
         assert!(!serialized.contains("claude_session_id"));
         assert!(!serialized.contains("claude_binary"));
+    }
+
+    #[test]
+    fn saved_session_backward_compat_missing_agent_args_and_continue() {
+        let json = r#"{"sessions":[{"title":"Tab","split_tree":{"Leaf":{"cwd":"/home"}},"group_id":"default","agent_provider":"opencode"}],"groups":[]}"#;
+        let parsed: SessionState = serde_json::from_str(json).unwrap();
+
+        assert!(parsed.sessions[0].agent_args.is_empty());
+        assert!(!parsed.sessions[0].agent_continue);
+    }
+
+    #[test]
+    fn saved_session_opencode_continue_roundtrip() {
+        let state = SessionState {
+            sessions: vec![SavedSession {
+                title: "OC".to_string(),
+                split_tree: SavedSplitNode::Leaf { cwd: Some("/repo".to_string()), url: None, page_title: None },
+                group_id: "default".to_string(),
+                session_type: Some(SessionType::Shell),
+                agent_provider: Some("opencode".to_string()),
+                agent_session_id: None,
+                agent_binary: Some("opencode".to_string()),
+                agent_args: vec!["--dangerously-skip-permissions".to_string()],
+                agent_continue: true,
+            }],
+            groups: vec![],
+            active_session_index: Some(0),
+        };
+
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.sessions[0].agent_provider.as_deref(), Some("opencode"));
+        assert_eq!(parsed.sessions[0].agent_args, vec!["--dangerously-skip-permissions"]);
+        assert!(parsed.sessions[0].agent_continue);
     }
 }

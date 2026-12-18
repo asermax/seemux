@@ -630,6 +630,8 @@ fn restore_sessions(
                 saved.agent_session_id.as_deref(),
                 saved.agent_binary.as_deref(),
                 saved.agent_provider.as_deref(),
+                &saved.agent_args,
+                saved.agent_continue,
             );
             wire_tab_lifecycle(sidebar, manager, notification_store, &id);
         }
@@ -764,7 +766,7 @@ fn register_group(
 /// otherwise it is pre-typed for the user to review.
 fn schedule_agent_resumes(
     manager: &Rc<RefCell<SessionManager>>,
-    pending: Vec<(String, String, Option<String>, Option<String>)>,
+    pending: Vec<crate::session::PendingResume>,
     auto_execute: bool,
 ) {
     if pending.is_empty() { return; }
@@ -773,15 +775,20 @@ fn schedule_agent_resumes(
     let suffix = if auto_execute { "\n" } else { "" };
 
     glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-        for (session_id, agent_session_id, agent_binary, agent_provider) in &pending {
-            if let Some(term) = mgr.borrow().session_terminal(session_id) {
-                let provider = agent_provider.as_deref().unwrap_or("claude");
-                if provider == "pi" {
-                    let binary = agent_binary.as_deref().unwrap_or("pi");
-                    term.feed_child(format!("{binary} --session {agent_session_id}{suffix}").as_bytes());
-                } else {
-                    let binary = agent_binary.as_deref().unwrap_or("claude");
-                    term.feed_child(format!("{binary} --resume {agent_session_id}{suffix}").as_bytes());
+        let agent_commands = mgr.borrow().config_agent_commands();
+
+        for item in &pending {
+            if let Some(term) = mgr.borrow().session_terminal(&item.session_id) {
+                let provider = item.agent_provider.as_deref().unwrap_or("claude");
+                if let Some(cmd) = crate::session::agent_detect::format_resume_command(
+                    provider,
+                    item.agent_binary.as_deref(),
+                    &agent_commands,
+                    &item.agent_args,
+                    item.agent_session_id.as_deref(),
+                    item.continue_last,
+                ) {
+                    term.feed_child(format!("{cmd}{suffix}").as_bytes());
                 }
             }
         }

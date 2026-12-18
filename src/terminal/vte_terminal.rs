@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
+use std::os::fd::AsRawFd;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -62,6 +63,7 @@ pub struct VteTerminal {
     container: gtk4::Box,
     terminal: Terminal,
     spawned: Cell<bool>,
+    shell_pid: Rc<Cell<Option<u32>>>,
     is_running: Rc<Cell<bool>>,
 }
 
@@ -107,7 +109,13 @@ impl VteTerminal {
         container.append(&terminal);
         container.append(&scrollbar);
 
-        Self { container, terminal, spawned: Cell::new(false), is_running: Rc::new(Cell::new(false)) }
+        Self {
+            container,
+            terminal,
+            spawned: Cell::new(false),
+            shell_pid: Rc::new(Cell::new(None)),
+            is_running: Rc::new(Cell::new(false)),
+        }
     }
 
     fn apply_colors(terminal: &Terminal, scheme: &ColorScheme) {
@@ -188,6 +196,26 @@ impl VteTerminal {
 
     pub fn current_directory_uri(&self) -> Option<String> {
         self.terminal.current_directory_uri().map(|s| s.to_string())
+    }
+
+    pub fn window_title(&self) -> Option<String> {
+        self.terminal.window_title().map(|s| s.to_string())
+    }
+
+    pub fn shell_pid(&self) -> Option<u32> {
+        self.shell_pid.get()
+    }
+
+    /// Return the foreground process group ID attached to this terminal's PTY, if any.
+    pub fn foreground_pid(&self) -> Option<u32> {
+        let pty = self.terminal.pty()?;
+        let fd = pty.fd().as_raw_fd();
+        if fd < 0 {
+            return None;
+        }
+
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        if pgid > 0 { Some(pgid as u32) } else { None }
     }
 
     pub fn as_widget(&self) -> &gtk4::Widget {
@@ -339,6 +367,8 @@ impl VteTerminal {
 
         let envv_refs: Vec<&str> = envv.iter().map(|s| s.as_str()).collect();
 
+        let shell_pid = self.shell_pid.clone();
+
         self.terminal.spawn_async(
             PtyFlags::DEFAULT,
             working_directory,
@@ -348,8 +378,12 @@ impl VteTerminal {
             || {},
             -1,
             gio::Cancellable::NONE,
-            |result| match result {
-                Ok(_pid) => {}
+            move |result| match result {
+                Ok(pid) => {
+                    if pid.0 > 0 {
+                        shell_pid.set(Some(pid.0 as u32));
+                    }
+                }
                 Err(e) => eprintln!("Failed to spawn command: {e}"),
             },
         );

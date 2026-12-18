@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,8 @@ use gtk4::Stack;
 
 use crate::config::{Config, SavedSession, SessionState};
 use crate::notifications::{Notification, NotificationStore};
-use crate::session::{Session, SessionStatus};
+use crate::session::agent_detect;
+use crate::session::{PendingResume, Session, SessionStatus};
 use crate::sidebar::Sidebar;
 use crate::terminal::{Direction, VteTerminal, SplitView};
 
@@ -757,31 +758,80 @@ impl SessionManager {
         }
     }
 
+    pub fn set_agent_args(&mut self, session_id: &str, args: Vec<String>) {
+        if let Some(session) = self.find_session_mut(session_id) {
+            session.agent_args = args;
+            self.notify_state_changed();
+        }
+    }
+
+    /// Inspect the focused terminal's foreground process and cache its CLI flags
+    /// on the session (called when an agent lifecycle hook reports session start).
+    pub fn capture_agent_args_from_terminal(&mut self, session_id: &str) {
+        let Some(term) = self.session_terminal(session_id) else { return };
+        if term.needs_spawn() {
+            return;
+        }
+        let Some(fg_pid) = term.foreground_pid() else { return };
+        let shell_pid = term.shell_pid();
+        let window_title = term.window_title();
+        let claude_aliases = self.config.borrow().claude_aliases.clone();
+
+        if let Some(detected) = agent_detect::detect_foreground_agent(
+            fg_pid,
+            shell_pid,
+            window_title.as_deref(),
+            &claude_aliases,
+        ) && let Some(session) = self.find_session_mut(session_id)
+            && session.agent_provider.as_deref().is_none_or(|p| p == detected.provider)
+        {
+            session.agent_args = detected.args;
+            self.notify_state_changed();
+        }
+    }
+
+    pub fn config_agent_commands(&self) -> BTreeMap<String, String> {
+        self.config.borrow().agent_commands.clone()
+    }
+
     pub fn session_terminal(&self, session_id: &str) -> Option<Rc<VteTerminal>> {
         self.split_views.get(session_id).and_then(|sv| sv.focused_terminal())
     }
 
-    pub fn take_pending_resumes(&mut self) -> Vec<(String, String, Option<String>, Option<String>)> {
+    fn take_pending_resume(session: &mut Session) -> Option<PendingResume> {
+        let agent_session_id = session.pending_resume_id.take();
+        let continue_last = std::mem::take(&mut session.pending_resume_continue);
+        let agent_binary = session.pending_resume_binary.take();
+        let agent_provider = session.pending_resume_provider.take();
+        let agent_args = std::mem::take(&mut session.pending_resume_args);
+
+        if agent_session_id.is_some() || continue_last {
+            Some(PendingResume {
+                session_id: session.id.clone(),
+                agent_session_id,
+                agent_binary,
+                agent_provider,
+                agent_args,
+                continue_last,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn take_pending_resumes(&mut self) -> Vec<PendingResume> {
         let sidebar = &self.sidebar;
 
         self.sessions.iter_mut()
             .filter(|s| !sidebar.is_group_collapsed(&s.group_id))
-            .filter_map(|s| {
-                s.pending_resume_id.take().map(|cid| {
-                    (s.id.clone(), cid, s.pending_resume_binary.take(), s.pending_resume_provider.take())
-                })
-            })
+            .filter_map(Self::take_pending_resume)
             .collect()
     }
 
-    pub fn take_pending_resumes_for_group(&mut self, group_id: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
+    pub fn take_pending_resumes_for_group(&mut self, group_id: &str) -> Vec<PendingResume> {
         self.sessions.iter_mut()
             .filter(|s| s.group_id == group_id)
-            .filter_map(|s| {
-                s.pending_resume_id.take().map(|cid| {
-                    (s.id.clone(), cid, s.pending_resume_binary.take(), s.pending_resume_provider.take())
-                })
-            })
+            .filter_map(Self::take_pending_resume)
             .collect()
     }
 
@@ -1281,7 +1331,7 @@ impl SessionManager {
 
             let Some(title) = title.filter(|t| !t.is_empty()) else { return };
 
-            // Check if the title's first word matches a configured Claude alias or "pi".
+            // Check if the title matches a configured Claude alias, "pi", or OpenCode.
             // Mark as running so subsequent title changes from agent's TUI
             // don't trigger a new command start.
             let title_lower = title.to_ascii_lowercase();
@@ -1289,13 +1339,26 @@ impl SessionManager {
 
             let is_claude = claude_aliases.iter().any(|a| a.to_ascii_lowercase() == first_word);
             let is_pi = first_word == "pi";
+            let is_opencode = first_word == "opencode"
+                || title_lower.starts_with("oc |")
+                || title_lower.starts_with("oc -");
 
-            if is_claude || is_pi {
+            if is_claude || is_pi || is_opencode {
                 running.set(true);
 
                 // Save the matched alias for resume command injection
-                let matched = first_word.to_string();
-                let provider = if is_claude { "claude" } else { "pi" };
+                let matched = if is_opencode {
+                    "opencode".to_string()
+                } else {
+                    first_word.to_string()
+                };
+                let provider = if is_claude {
+                    "claude"
+                } else if is_opencode {
+                    "opencode"
+                } else {
+                    "pi"
+                };
                 drop(m);
                 if let Ok(mut mgr_mut) = mgr.try_borrow_mut() {
                     mgr_mut.set_agent_binary(&sid, Some(matched));
@@ -1389,6 +1452,7 @@ impl SessionManager {
         let sessions_map: std::collections::HashMap<&str, &Session> = self.sessions.iter()
             .map(|s| (s.id.as_str(), s))
             .collect();
+        let claude_aliases = self.config.borrow().claude_aliases.clone();
 
         let state = SessionState {
             sessions: ordered_ids.iter().filter_map(|id| {
@@ -1402,14 +1466,67 @@ impl SessionManager {
                         page_title: None,
                     });
 
+                let mut agent_provider = s.agent_provider.clone();
+                let mut agent_session_id = s.agent_session_id.clone();
+                let mut agent_binary = s.agent_binary.clone();
+                let mut agent_args = s.agent_args.clone();
+                let mut agent_continue = s.agent_continue;
+
+                // For spawned tabs without an unconsumed pending resume, inspect the live
+                // foreground process to detect OpenCode sessions and capture CLI flags.
+                let has_pending = s.pending_resume_id.is_some() || s.pending_resume_continue;
+                if !has_pending
+                    && let Some(term) = self.session_terminal(&s.id)
+                    && !term.needs_spawn()
+                {
+                    let detected = term.foreground_pid().and_then(|fg_pid| {
+                        let window_title = term.window_title();
+                        agent_detect::detect_foreground_agent(
+                            fg_pid,
+                            term.shell_pid(),
+                            window_title.as_deref(),
+                            &claude_aliases,
+                        )
+                    });
+
+                    if let Some(det) = detected {
+                        if det.provider == "opencode" {
+                            agent_provider = Some(det.provider);
+                            agent_binary = Some(det.binary);
+                            agent_args = det.args;
+                            agent_session_id = det.session_id;
+                            agent_continue = det.continue_last;
+                        } else {
+                            agent_provider = Some(det.provider);
+                            if agent_binary.is_none() {
+                                agent_binary = Some(det.binary);
+                            }
+                            agent_args = det.args;
+                            if agent_session_id.is_none() {
+                                agent_session_id = det.session_id;
+                            }
+                            agent_continue = false;
+                        }
+                    } else if agent_provider.as_deref() == Some("opencode") {
+                        // OpenCode is no longer running in this tab — don't reopen it on restart
+                        agent_provider = None;
+                        agent_session_id = None;
+                        agent_binary = None;
+                        agent_args.clear();
+                        agent_continue = false;
+                    }
+                }
+
                 Some(SavedSession {
                     title: s.title.clone(),
                     split_tree,
                     group_id: s.group_id.clone(),
                     session_type: Some(s.session_type),
-                    agent_provider: s.agent_provider.clone(),
-                    agent_session_id: s.agent_session_id.clone(),
-                    agent_binary: s.agent_binary.clone(),
+                    agent_provider,
+                    agent_session_id,
+                    agent_binary,
+                    agent_args,
+                    agent_continue,
                 })
             }).collect(),
             groups,
@@ -1430,6 +1547,8 @@ impl SessionManager {
         agent_session_id: Option<&str>,
         agent_binary: Option<&str>,
         agent_provider: Option<&str>,
+        agent_args: &[String],
+        agent_continue: bool,
     ) -> String {
         let mut session = crate::session::Session::new(title.to_string());
         session.group_id = group_id.to_string();
@@ -1442,6 +1561,10 @@ impl SessionManager {
         session.pending_resume_provider = agent_provider.map(|s| s.to_string());
         session.agent_provider = agent_provider.map(|s| s.to_string());
         session.agent_session_id = agent_session_id.map(|s| s.to_string());
+        session.agent_args = agent_args.to_vec();
+        session.pending_resume_args = agent_args.to_vec();
+        session.agent_continue = agent_continue;
+        session.pending_resume_continue = agent_continue;
         let id = session.id.clone();
 
         let config = self.config.borrow();
