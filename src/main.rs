@@ -15,6 +15,7 @@ mod terminal;
 mod theme;
 mod toplevel_monitor;
 mod tray;
+mod worktree;
 
 use std::cell::RefCell;
 use std::rc::Rc;

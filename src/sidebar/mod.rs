@@ -66,6 +66,7 @@ struct GroupEntry {
     id: String,
     name: String,
     working_dir: Option<String>,
+    worktree_mode: bool,
 }
 
 /// Snapshot of a named group's persisted state.
@@ -74,6 +75,7 @@ pub struct GroupSnapshot {
     pub name: String,
     pub collapsed: bool,
     pub working_dir: Option<String>,
+    pub worktree_mode: bool,
 }
 
 /// Where a newly registered group lands in the sidebar's group list.
@@ -1051,6 +1053,7 @@ impl Sidebar {
             id: id.to_string(),
             name: name.to_string(),
             working_dir: working_dir.map(|s| s.to_string()),
+            worktree_mode: false,
         });
         self.group_widgets.borrow_mut().insert(id.to_string(), Rc::new(group_widget));
 
@@ -1147,6 +1150,7 @@ impl Sidebar {
                 name: g.name.clone(),
                 collapsed,
                 working_dir: g.working_dir.clone(),
+                worktree_mode: g.worktree_mode,
             }
         }).collect()
     }
@@ -1263,10 +1267,33 @@ impl Sidebar {
     pub fn set_group_working_dir(&self, group_id: &str, working_dir: Option<&str>) {
         if let Some(entry) = self.groups.borrow_mut().iter_mut().find(|g| g.id == group_id) {
             entry.working_dir = working_dir.map(|s| s.to_string());
+            if entry.working_dir.is_none() {
+                entry.worktree_mode = false;
+            }
         }
 
         if let Some(widget) = self.group_widgets.borrow().get(group_id) {
             widget.set_working_dir(working_dir);
+        }
+    }
+
+    pub fn group_worktree_mode(&self, group_id: &str) -> bool {
+        self.groups
+            .borrow()
+            .iter()
+            .find(|g| g.id == group_id)
+            .is_some_and(|g| g.worktree_mode)
+    }
+
+    pub fn set_group_worktree_mode(&self, group_id: &str, enabled: bool) {
+        let mut effective = false;
+        if let Some(entry) = self.groups.borrow_mut().iter_mut().find(|g| g.id == group_id) {
+            effective = enabled && entry.working_dir.is_some();
+            entry.worktree_mode = effective;
+        }
+
+        if let Some(widget) = self.group_widgets.borrow().get(group_id) {
+            widget.set_worktree_mode(effective);
         }
     }
 }

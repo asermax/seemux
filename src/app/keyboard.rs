@@ -43,7 +43,7 @@ pub(crate) fn setup_keyboard_shortcuts(
         let number_keys = matches!(key, Key::_1 | Key::_2 | Key::_3 | Key::_4 | Key::_5 | Key::_6 | Key::_7 | Key::_8 | Key::_9);
 
         #[allow(clippy::nonminimal_bool)]
-        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::N | Key::H | Key::E | Key::G | Key::O | Key::Page_Up | Key::Page_Down))
+        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::N | Key::H | Key::E | Key::G | Key::K | Key::O | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
@@ -88,6 +88,16 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         if ctrl && shift && key == Key::B {
             sidebar_for_keys.set_sidebar_collapsed(!sidebar_for_keys.is_sidebar_collapsed());
+            return glib::Propagation::Stop;
+        }
+
+        if ctrl && shift && key == Key::K {
+            let group_id = mgr
+                .borrow()
+                .active_group_id()
+                .unwrap_or(crate::session::DEFAULT_GROUP)
+                .to_string();
+            super::open_new_worktree_tab(&group_id, &mgr, &sidebar_for_keys, &notif_for_keys);
             return glib::Propagation::Stop;
         }
 
@@ -173,7 +183,7 @@ pub(crate) fn setup_keyboard_shortcuts(
                 let active = mgr.borrow().active_id().map(|s| s.to_string());
 
                 if let Some(id) = active {
-                    mgr.borrow_mut().destroy_session(&id);
+                    super::request_close_session(&id, &mgr, &sidebar_for_keys);
                 }
             }
 

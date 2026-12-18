@@ -130,6 +130,10 @@ pub struct TabGroupWidget {
     dir_label: Label,
     status_dot: GtkBox,
     badge_label: Label,
+    group_id: String,
+    working_dir: RefCell<Option<String>>,
+    worktree_mode: Cell<bool>,
+    context_menu: gio::Menu,
     #[allow(clippy::type_complexity)]
     on_toggle: Rc<RefCell<Option<Box<dyn Fn(bool)>>>>,
 }
@@ -253,6 +257,10 @@ impl TabGroupWidget {
             dir_label,
             status_dot,
             badge_label,
+            group_id: id.to_string(),
+            working_dir: RefCell::new(None),
+            worktree_mode: Cell::new(false),
+            context_menu: gio::Menu::new(),
             on_toggle,
         }
     }
@@ -270,12 +278,38 @@ impl TabGroupWidget {
     }
 
     pub fn set_working_dir(&self, working_dir: Option<&str>) {
-        match working_dir.filter(|p| !p.trim().is_empty()) {
+        let normalized = working_dir
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.to_string());
+        if normalized.is_none() {
+            self.worktree_mode.set(false);
+        }
+        *self.working_dir.borrow_mut() = normalized;
+        self.refresh_dir_and_menu();
+    }
+
+    pub fn set_worktree_mode(&self, enabled: bool) {
+        let effective = enabled && self.working_dir.borrow().is_some();
+        self.worktree_mode.set(effective);
+        self.refresh_dir_and_menu();
+    }
+
+    fn refresh_dir_and_menu(&self) {
+        let dir = self.working_dir.borrow().clone();
+        let wt_mode = self.worktree_mode.get();
+
+        match dir {
             Some(path) => {
-                let display = crate::session::manager::display_path(path);
-                self.dir_label.set_text(&display);
+                let display = crate::session::manager::display_path(&path);
+                if wt_mode {
+                    self.dir_label.set_text(&format!("\u{2387} {display}"));
+                    self.header
+                        .set_tooltip_text(Some(&format!("{display} (Worktree Mode)")));
+                } else {
+                    self.dir_label.set_text(&display);
+                    self.header.set_tooltip_text(Some(&display));
+                }
                 self.dir_label.set_visible(true);
-                self.header.set_tooltip_text(Some(&display));
             }
             None => {
                 self.dir_label.set_text("");
@@ -283,6 +317,48 @@ impl TabGroupWidget {
                 self.header.set_tooltip_text(None);
             }
         }
+
+        self.rebuild_context_menu();
+    }
+
+    fn rebuild_context_menu(&self) {
+        self.context_menu.remove_all();
+
+        let group_id = &self.group_id;
+        let has_dir = self.working_dir.borrow().is_some();
+
+        if has_dir {
+            let wt_section = gio::Menu::new();
+            wt_section.append(
+                Some("New Worktree Tab"),
+                Some(&format!("win.group-new-worktree('{group_id}')")),
+            );
+            let toggle_label = if self.worktree_mode.get() {
+                "Disable Worktree Mode"
+            } else {
+                "Enable Worktree Mode"
+            };
+            wt_section.append(
+                Some(toggle_label),
+                Some(&format!("win.group-toggle-worktree-mode('{group_id}')")),
+            );
+            self.context_menu.append_section(None, &wt_section);
+        }
+
+        let manage_section = gio::Menu::new();
+        manage_section.append(
+            Some("Rename Group"),
+            Some(&format!("win.group-rename('{group_id}')")),
+        );
+        manage_section.append(
+            Some("Set Directory"),
+            Some(&format!("win.group-set-dir('{group_id}')")),
+        );
+        manage_section.append(
+            Some("Delete Group"),
+            Some(&format!("win.group-delete('{group_id}')")),
+        );
+        self.context_menu.append_section(None, &manage_section);
     }
 
     pub fn is_collapsed(&self) -> bool {
@@ -438,13 +514,10 @@ impl TabGroupWidget {
     }
 
     /// Add right-click context menu with group actions.
-    pub fn setup_context_menu(&self, group_id: &str) {
-        let menu = gio::Menu::new();
-        menu.append(Some("Rename Group"), Some(&format!("win.group-rename('{group_id}')")));
-        menu.append(Some("Set Directory"), Some(&format!("win.group-set-dir('{group_id}')")));
-        menu.append(Some("Delete Group"), Some(&format!("win.group-delete('{group_id}')")));
+    pub fn setup_context_menu(&self, _group_id: &str) {
+        self.rebuild_context_menu();
 
-        let popover = PopoverMenu::from_model(Some(&menu));
+        let popover = PopoverMenu::from_model(Some(&self.context_menu));
         popover.set_parent(&self.header);
         popover.set_has_arrow(false);
 

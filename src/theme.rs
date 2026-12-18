@@ -455,6 +455,17 @@ window.dropdown-window {{
     font-size: 12px;
 }}
 
+.overlay-warning {{
+    color: {status_needs_input};
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.overlay-muted {{
+    color: {text_muted};
+    font-size: 11px;
+}}
+
 /* Context menu */
 
 popover.menu contents {{
@@ -548,5 +559,12 @@ mod tests {
         assert!(css.contains("font-size: 9px;"));
         assert!(css.contains("color: alpha(#585b70, 0.75);"));
         assert!(!css.contains(".group-dir-icon"));
+    }
+
+    #[test]
+    fn generate_css_includes_worktree_overlay_classes() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        assert!(css.contains(".overlay-warning"));
+        assert!(css.contains(".overlay-muted"));
     }
 }

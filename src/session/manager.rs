@@ -279,7 +279,7 @@ impl SessionManager {
         self.on_browser_error = Some(Rc::new(f));
     }
 
-    fn notify_state_changed(&self) {
+    pub(crate) fn notify_state_changed(&self) {
         if let Some(ref callback) = self.on_state_changed {
             callback();
         }
@@ -486,6 +486,38 @@ impl SessionManager {
         &mut self, title: &str, cwd: Option<&str>, group_id: &str, argv: &[&str],
     ) -> String {
         self.create_session_inner(Some(title), cwd, group_id, SpawnAction::Command(argv))
+    }
+
+    /// Create a new shell session backed by a managed Git worktree.
+    pub fn create_worktree_session(
+        &mut self,
+        group_id: &str,
+        created: crate::worktree::CreatedWorktree,
+    ) -> String {
+        let id = self.create_session_in_group(None, Some(&created.working_dir), group_id);
+        self.set_session_worktree(&id, Some(created.info));
+        id
+    }
+
+    pub fn set_session_worktree(
+        &mut self,
+        session_id: &str,
+        worktree: Option<crate::worktree::WorktreeInfo>,
+    ) {
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            session.worktree = worktree;
+        }
+    }
+
+    pub fn session_worktree(&self, session_id: &str) -> Option<crate::worktree::WorktreeInfo> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.worktree.clone())
+    }
+
+    pub fn worktree_base_dir(&self) -> PathBuf {
+        crate::worktree::resolve_base_dir(self.config.borrow().worktree_base_dir.as_deref())
     }
 
     fn create_session_inner(
@@ -1415,6 +1447,7 @@ impl SessionManager {
                 name: g.name,
                 collapsed: g.collapsed,
                 working_dir: g.working_dir,
+                worktree_mode: g.worktree_mode,
             }
         }).collect();
 
@@ -1449,6 +1482,7 @@ impl SessionManager {
                     agent_provider: s.agent_provider.clone(),
                     agent_session_id: s.agent_session_id.clone(),
                     agent_binary: s.agent_binary.clone(),
+                    worktree: s.worktree.clone(),
                 })
             }).collect(),
             groups,

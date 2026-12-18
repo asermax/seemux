@@ -20,7 +20,7 @@ pub fn is_git_command(command: &str) -> bool {
 
 /// Run a closure on a background thread and deliver the result to a callback on the main thread.
 /// Uses polling (`try_recv`) to avoid blocking the GTK main loop.
-fn run_async<T: Send + 'static>(
+pub(crate) fn run_async<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     callback: impl Fn(T) + 'static,
 ) {
