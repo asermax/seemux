@@ -113,9 +113,10 @@ pub(crate) fn setup_hook_polling(
                         let pid_val = if pid == 0 { None } else { Some(pid) };
                         mgr_for_hooks.borrow_mut().set_agent_pid(&result.session_id, pid_val);
 
-                        // session-end clears the agent binary name
+                        // session-end clears the agent binary name and cached flags
                         if pid == 0 {
                             mgr_for_hooks.borrow_mut().set_agent_binary(&result.session_id, None);
+                            mgr_for_hooks.borrow_mut().set_agent_args(&result.session_id, Vec::new());
                         }
                     }
 
@@ -124,7 +125,11 @@ pub(crate) fn setup_hook_polling(
                     }
 
                     if let Some(agent_sid) = result.agent_session_id {
+                        let started = agent_sid.is_some();
                         mgr_for_hooks.borrow_mut().set_agent_session_id(&result.session_id, agent_sid);
+                        if started {
+                            mgr_for_hooks.borrow_mut().capture_agent_args_from_terminal(&result.session_id);
+                        }
                     }
 
                     if result.clear_notifications {
@@ -184,6 +189,7 @@ pub(crate) fn setup_stale_pid_detection(manager: &Rc<RefCell<SessionManager>>) {
                 mgr.set_agent_pid(&session_id, None);
                 mgr.set_agent_session_id(&session_id, None);
                 mgr.set_agent_binary(&session_id, None);
+                mgr.set_agent_args(&session_id, Vec::new());
                 mgr.update_session_status(&session_id, SessionStatus::Idle);
             }
         }

@@ -1,8 +1,20 @@
+pub mod agent_detect;
 pub mod manager;
 
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GROUP: &str = "default";
+
+/// Information needed to inject an agent resume command into a restored terminal tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingResume {
+    pub session_id: String,
+    pub agent_session_id: Option<String>,
+    pub agent_binary: Option<String>,
+    pub agent_provider: Option<String>,
+    pub agent_args: Vec<String>,
+    pub continue_last: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SessionType {
@@ -24,6 +36,12 @@ pub struct Session {
     /// The agent binary name detected from terminal title (e.g., "claude-dev" or "pi").
     #[serde(skip)]
     pub agent_binary: Option<String>,
+    /// Extra CLI flags passed to the agent (e.g., `--dangerously-skip-permissions`).
+    #[serde(default)]
+    pub agent_args: Vec<String>,
+    /// Whether an agent without an explicit session ID (e.g., OpenCode) should resume via `--continue`.
+    #[serde(default)]
+    pub agent_continue: bool,
     /// Set only during session restoration; consumed once to inject `<binary> --resume` or `<binary> --session`.
     /// Unlike `agent_session_id` (updated by hook events), this is never touched at runtime.
     #[serde(skip)]
@@ -34,6 +52,12 @@ pub struct Session {
     /// The provider name to use for resume, set during restoration alongside `pending_resume_id`.
     #[serde(skip)]
     pub pending_resume_provider: Option<String>,
+    /// Extra CLI flags to include when resuming, set during restoration.
+    #[serde(skip)]
+    pub pending_resume_args: Vec<String>,
+    /// Whether to resume with `--continue` when `pending_resume_id` is `None`.
+    #[serde(skip)]
+    pub pending_resume_continue: bool,
     pub created_at: i64,
     pub cwd: Option<String>,
     pub group_id: String,
@@ -84,9 +108,13 @@ impl Session {
             agent_pid: None,
             agent_session_id: None,
             agent_binary: None,
+            agent_args: Vec::new(),
+            agent_continue: false,
             pending_resume_id: None,
             pending_resume_binary: None,
             pending_resume_provider: None,
+            pending_resume_args: Vec::new(),
+            pending_resume_continue: false,
             created_at: glib::DateTime::now_local()
                 .map(|dt| dt.to_unix())
                 .unwrap_or(0),
@@ -120,9 +148,13 @@ mod tests {
         assert_eq!(session.agent_pid, None);
         assert_eq!(session.agent_session_id, None);
         assert_eq!(session.agent_binary, None);
+        assert!(session.agent_args.is_empty());
+        assert!(!session.agent_continue);
         assert_eq!(session.pending_resume_id, None);
         assert_eq!(session.pending_resume_binary, None);
         assert_eq!(session.pending_resume_provider, None);
+        assert!(session.pending_resume_args.is_empty());
+        assert!(!session.pending_resume_continue);
         assert_eq!(session.cwd, None);
         assert_eq!(session.group_id, DEFAULT_GROUP);
         assert!(!session.id.is_empty());
