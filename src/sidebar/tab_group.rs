@@ -46,6 +46,7 @@ impl TabGroupWidget {
         header.append(&add_btn);
 
         let list_box = ListBox::new();
+        list_box.add_css_class("tab-group-list");
         list_box.set_selection_mode(SelectionMode::None);
         list_box.set_size_request(-1, 36);
 

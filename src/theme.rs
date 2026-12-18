@@ -116,17 +116,15 @@ paned > separator:hover {{
     padding: 8px 12px;
     border-radius: 6px;
     margin: 2px 6px;
-    transition: background-color 150ms ease, margin 150ms ease;
+    transition: background-color 150ms ease;
 }}
 
 .tab-row.drop-before {{
-    margin-top: 36px;
-    background-color: transparent;
+    box-shadow: inset 0 2px 0 0 {accent};
 }}
 
 .tab-row.drop-after {{
-    margin-bottom: 36px;
-    background-color: transparent;
+    box-shadow: inset 0 -2px 0 0 {accent};
 }}
 
 .tab-row:hover:not(.drop-before):not(.drop-after) {{
@@ -288,6 +286,12 @@ list row:selected {{
     padding: 4px 12px;
 }}
 
+.tab-group-list {{
+    margin-left: 18px;
+    padding-left: 4px;
+    border-left: 1px solid {separator};
+}}
+
 .group-toggle {{
     min-width: 16px;
     min-height: 16px;
@@ -352,6 +356,23 @@ list row:selected {{
 .drop-target-highlight {{
     background-color: alpha({accent}, 0.15);
     border-radius: 6px;
+}}
+
+.tab-group.drop-into-group {{
+    background-color: alpha({accent}, 0.10);
+    border-radius: 6px;
+}}
+
+.tab-group.drop-into-group .tab-group-header {{
+    color: {text_primary};
+}}
+
+.tab-group.drop-into-group .group-name {{
+    color: {accent};
+}}
+
+.tab-group.drop-into-group .tab-group-list {{
+    border-left-color: {accent};
 }}
 
 .tab-group.dragging {{
@@ -460,5 +481,17 @@ mod tests {
         assert!(css.contains("#282a36")); // window_bg
         assert!(css.contains("#bd93f9")); // accent
         assert!(css.contains("#ff5555")); // status_error
+    }
+
+    #[test]
+    fn generate_css_includes_group_indent_and_non_reflowing_dnd_indicators() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        assert!(css.contains(".tab-group-list"));
+        assert!(css.contains("margin-left: 18px;"));
+        assert!(css.contains(".tab-group.drop-into-group"));
+        assert!(css.contains("box-shadow: inset 0 2px 0 0 #89b4fa;"));
+        assert!(css.contains("box-shadow: inset 0 -2px 0 0 #89b4fa;"));
+        assert!(!css.contains("margin-top: 36px"));
+        assert!(!css.contains("margin-bottom: 36px"));
     }
 }

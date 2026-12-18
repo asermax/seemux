@@ -278,10 +278,18 @@ impl Sidebar {
         drop_target.connect_enter(move |_target, _x, _y| {
             let dragged = dragging_enter.borrow();
 
+            // Guard: reject group drags so they propagate to the group container's drop target
+            if dragged.is_empty() {
+                return gdk::DragAction::empty();
+            }
+
             let list = if target_group_enter == DEFAULT_GROUP {
                 Some(default_list_enter.clone())
+            } else if let Some(gw) = group_widgets_enter.borrow().get(&target_group_enter) {
+                gw.container.add_css_class("drop-into-group");
+                if gw.is_collapsed() { None } else { Some(gw.list_box.clone()) }
             } else {
-                group_widgets_enter.borrow().get(&target_group_enter).map(|gw| gw.list_box.clone())
+                None
             };
 
             if let Some(list) = list {
@@ -308,19 +316,15 @@ impl Sidebar {
         drop_target.connect_leave(move |_target| {
             let list = if target_group_leave == DEFAULT_GROUP {
                 Some(default_list_leave.clone())
+            } else if let Some(gw) = group_widgets_leave.borrow().get(&target_group_leave) {
+                gw.container.remove_css_class("drop-into-group");
+                Some(gw.list_box.clone())
             } else {
-                group_widgets_leave.borrow().get(&target_group_leave).map(|gw| gw.list_box.clone())
+                None
             };
 
             if let Some(list) = list {
-                let mut idx = 0;
-
-                while let Some(row) = list.row_at_index(idx) {
-                    if let Some(child) = row.child() {
-                        child.remove_css_class("drop-before");
-                    }
-                    idx += 1;
-                }
+                clear_list_row_indicators(&list);
             }
         });
 
@@ -331,6 +335,8 @@ impl Sidebar {
         let on_moved = self.on_tab_moved.clone();
 
         drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let Ok(session_id) = value.get::<glib::GString>() else { return false };
             let session_id = session_id.to_string();
 
@@ -382,21 +388,40 @@ impl Sidebar {
     }
 
     /// Fallback drop target on a ListBox — catches drops below all rows (appends to end).
-    /// Shows a highlight when the list is empty so the drop zone is visible.
+    /// Highlights the group container (or empty default list) so the drop zone is clear.
     fn setup_list_fallback_drop_target(&self, list: &ListBox, group_id: &str) {
         let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
 
-        let list_ref = list.clone();
+        let list_enter = list.clone();
+        let group_widgets_enter = self.group_widgets.clone();
+        let target_group_enter = group_id.to_string();
+        let dragging_enter = self.dragging_id.clone();
         drop_target.connect_enter(move |_target, _x, _y| {
-            if list_ref.row_at_index(0).is_none() {
-                list_ref.add_css_class("drop-target-highlight");
+            if dragging_enter.borrow().is_empty() {
+                return gdk::DragAction::empty();
             }
+
+            if target_group_enter == DEFAULT_GROUP {
+                if list_enter.row_at_index(0).is_none() {
+                    list_enter.add_css_class("drop-target-highlight");
+                }
+            } else if let Some(gw) = group_widgets_enter.borrow().get(&target_group_enter) {
+                gw.container.add_css_class("drop-into-group");
+            }
+
             gdk::DragAction::MOVE
         });
 
-        let list_ref = list.clone();
+        let list_leave = list.clone();
+        let group_widgets_leave = self.group_widgets.clone();
+        let target_group_leave = group_id.to_string();
         drop_target.connect_leave(move |_target| {
-            list_ref.remove_css_class("drop-target-highlight");
+            list_leave.remove_css_class("drop-target-highlight");
+            if target_group_leave != DEFAULT_GROUP
+                && let Some(gw) = group_widgets_leave.borrow().get(&target_group_leave)
+            {
+                gw.container.remove_css_class("drop-into-group");
+            }
         });
 
         let rows = self.rows.clone();
@@ -406,54 +431,67 @@ impl Sidebar {
         let on_moved = self.on_tab_moved.clone();
 
         drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let Ok(session_id) = value.get::<glib::GString>() else { return false };
             let session_id = session_id.to_string();
 
-            let mut rows_ref = rows.borrow_mut();
-            let Some((row, current_group)) = rows_ref.get_mut(&session_id) else { return false };
-
-            // Remove from old ListBox
-            if let Some(parent) = row.widget().parent() {
-                let old_list = if *current_group == DEFAULT_GROUP {
-                    Some(default_list.clone())
-                } else {
-                    group_widgets.borrow().get(current_group.as_str()).map(|gw| gw.list_box.clone())
-                };
-
-                if let Some(list) = old_list {
-                    list.remove(&parent);
-                }
-            }
-
-            // Append to target ListBox
-            let new_list = if target_group == DEFAULT_GROUP {
-                Some(default_list.clone())
-            } else {
-                group_widgets.borrow().get(target_group.as_str()).map(|gw| gw.list_box.clone())
-            };
-
-            if let Some(list) = new_list {
-                list.append(row.widget());
-            }
-
-            *current_group = target_group.clone();
-            drop(rows_ref);
-
-            // Expand target group if collapsed — must run after dropping the rows
-            // borrow because on_toggle re-borrows rows.
-            if target_group != DEFAULT_GROUP
-                && let Some(gw) = group_widgets.borrow().get(target_group.as_str()) {
-                    gw.expand();
-                }
-
-            if let Some(ref callback) = *on_moved.borrow() {
-                callback(session_id, target_group.clone(), -1);
-            }
-
-            true
+            move_tab_append_to_group(
+                &session_id,
+                &target_group,
+                &rows,
+                &group_widgets,
+                &default_list,
+                &on_moved,
+            )
         });
 
         list.add_controller(drop_target);
+    }
+
+    /// Fallback tab drop target on a named group's outer container — catches drops on
+    /// margins, borders, empty/collapsed space without conflicting with group reordering (`Variant`).
+    fn setup_group_tab_fallback_drop_target(&self, group_widget: &TabGroupWidget, group_id: &str) {
+        let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
+
+        let container_enter = group_widget.container.clone();
+        let dragging_enter = self.dragging_id.clone();
+        drop_target.connect_enter(move |_target, _x, _y| {
+            if dragging_enter.borrow().is_empty() {
+                return gdk::DragAction::empty();
+            }
+            container_enter.add_css_class("drop-into-group");
+            gdk::DragAction::MOVE
+        });
+
+        let container_leave = group_widget.container.clone();
+        drop_target.connect_leave(move |_target| {
+            container_leave.remove_css_class("drop-into-group");
+        });
+
+        let rows = self.rows.clone();
+        let group_widgets = self.group_widgets.clone();
+        let default_list = self.default_list.clone();
+        let target_group = group_id.to_string();
+        let on_moved = self.on_tab_moved.clone();
+
+        drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
+            let Ok(session_id) = value.get::<glib::GString>() else { return false };
+            let session_id = session_id.to_string();
+
+            move_tab_append_to_group(
+                &session_id,
+                &target_group,
+                &rows,
+                &group_widgets,
+                &default_list,
+                &on_moved,
+            )
+        });
+
+        group_widget.container.add_controller(drop_target);
     }
 
     /// Drop target on the "Groups" section header — moves dragged group to first position.
@@ -563,10 +601,31 @@ impl Sidebar {
         let default_list = self.default_list.clone();
         let on_moved = self.on_tab_moved.clone();
 
-        tab_row.setup_drop_target(self.dragging_id.clone(), move |dragged_id, target_id| {
+        let rows_hover = self.rows.clone();
+        let group_widgets_hover = self.group_widgets.clone();
+        let on_hover = move |target_id: &str, hovering: bool| {
+            let group_id = rows_hover
+                .borrow()
+                .get(target_id)
+                .map(|(_, gid)| gid.clone());
+            if let Some(gid) = group_id
+                && gid != DEFAULT_GROUP
+                && let Some(gw) = group_widgets_hover.borrow().get(&gid)
+            {
+                if hovering {
+                    gw.container.add_css_class("drop-into-group");
+                } else {
+                    gw.container.remove_css_class("drop-into-group");
+                }
+            }
+        };
+
+        tab_row.setup_drop_target(self.dragging_id.clone(), on_hover, move |dragged_id, target_id, drop_before| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let mut rows_ref = rows.borrow_mut();
 
-            let Some((_, target_group_str)) = rows_ref.get(&target_id) else { return };
+            let Some((_, target_group_str)) = rows_ref.get(&target_id) else { return false };
             let target_group = target_group_str.clone();
 
             // Find the target ListBox and the target row's index
@@ -574,14 +633,14 @@ impl Sidebar {
                 default_list.clone()
             } else {
                 let Some(list) = group_widgets.borrow().get(&target_group).map(|gw| gw.list_box.clone())
-                    else { return };
+                    else { return false };
                 list
             };
 
-            let Some((target_row, _)) = rows_ref.get(&target_id) else { return };
-            let Some(target_index) = row_index_in_list(target_row.widget(), &target_list) else { return };
+            let Some((target_row, _)) = rows_ref.get(&target_id) else { return false };
+            let Some(target_index) = row_index_in_list(target_row.widget(), &target_list) else { return false };
 
-            let Some((dragged_row, current_group)) = rows_ref.get_mut(&dragged_id) else { return };
+            let Some((dragged_row, current_group)) = rows_ref.get_mut(&dragged_id) else { return false };
             let current_group_str = current_group.clone();
 
             let same_list = current_group_str == target_group;
@@ -591,6 +650,15 @@ impl Sidebar {
                 row_index_in_list(dragged_row.widget(), &target_list)
             } else {
                 None
+            };
+
+            let Some(insert_index) = compute_tab_drop_index(
+                same_list,
+                dragged_index,
+                target_index,
+                drop_before,
+            ) else {
+                return false;
             };
 
             // Remove from old ListBox
@@ -605,16 +673,6 @@ impl Sidebar {
                     list.remove(&parent);
                 }
             }
-
-            // Always insert after the target row
-            let mut insert_index = target_index + 1;
-
-            // Adjust for same-list removal shifting indices down
-            if same_list
-                && let Some(di) = dragged_index
-                    && di < insert_index {
-                        insert_index -= 1;
-                    }
 
             // Insert at computed position
             target_list.insert(dragged_row.widget(), insert_index);
@@ -632,12 +690,19 @@ impl Sidebar {
             if let Some(ref callback) = *on_moved.borrow() {
                 callback(dragged_id, target_group, insert_index);
             }
+
+            true
         });
     }
 
     pub fn add_tab(&self, session: &Session, after: Option<&str>) {
         let tab_row = TabRow::new(&session.id, &session.title);
-        tab_row.setup_drag_source(self.dragging_id.clone());
+        let default_list_end = self.default_list.clone();
+        let group_widgets_end = self.group_widgets.clone();
+        let on_drag_end: Rc<dyn Fn()> = Rc::new(move || {
+            clear_drop_highlights(&default_list_end, &group_widgets_end);
+        });
+        tab_row.setup_drag_source(self.dragging_id.clone(), on_drag_end);
         self.setup_row_drop_target(&tab_row);
 
         let list = self.list_for_group(&session.group_id)
@@ -938,9 +1003,10 @@ impl Sidebar {
             }
         });
 
-        // Per-row drop targets handle positioning; header handles collapsed/empty groups
+        // Per-row drop targets handle positioning; header and container handle collapsed/empty groups
         self.setup_list_fallback_drop_target(&group_widget.list_box, id);
         self.setup_header_drop_target(group_widget.header_widget(), id);
+        self.setup_group_tab_fallback_drop_target(&group_widget, id);
 
         // Append at the end first (keeping new_group_btn last), then reposition
         // per `placement`. Mirrors the reorder idiom in setup_group_drop_target.
@@ -1315,4 +1381,140 @@ fn row_index_in_list(tab_widget: &gtk4::Widget, list: &ListBox) -> Option<i32> {
     }
 
     None
+}
+
+/// Compute the target insertion index when dropping a tab onto another tab row.
+/// Returns `None` if the drop would leave the tab in its exact current position.
+fn compute_tab_drop_index(
+    same_list: bool,
+    dragged_index: Option<i32>,
+    target_index: i32,
+    drop_before: bool,
+) -> Option<i32> {
+    let raw_index = if drop_before { target_index } else { target_index + 1 };
+
+    if same_list {
+        let di = dragged_index?;
+        if di == target_index {
+            return None;
+        }
+        let insert_index = if di < raw_index { raw_index - 1 } else { raw_index };
+        if insert_index == di {
+            return None;
+        }
+        Some(insert_index)
+    } else {
+        Some(raw_index)
+    }
+}
+
+fn clear_list_row_indicators(list: &ListBox) {
+    let mut idx = 0;
+    while let Some(row) = list.row_at_index(idx) {
+        if let Some(child) = row.child() {
+            child.remove_css_class("drop-before");
+            child.remove_css_class("drop-after");
+        }
+        idx += 1;
+    }
+}
+
+fn clear_drop_highlights(
+    default_list: &ListBox,
+    group_widgets: &Rc<RefCell<HashMap<String, Rc<TabGroupWidget>>>>,
+) {
+    default_list.remove_css_class("drop-target-highlight");
+    clear_list_row_indicators(default_list);
+
+    for gw in group_widgets.borrow().values() {
+        gw.container.remove_css_class("drop-into-group");
+        gw.list_box.remove_css_class("drop-target-highlight");
+        clear_list_row_indicators(&gw.list_box);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn move_tab_append_to_group(
+    session_id: &str,
+    target_group: &str,
+    rows: &Rc<RefCell<HashMap<String, (TabRow, String)>>>,
+    group_widgets: &Rc<RefCell<HashMap<String, Rc<TabGroupWidget>>>>,
+    default_list: &ListBox,
+    on_moved: &Rc<RefCell<Option<Box<dyn Fn(String, String, i32)>>>>,
+) -> bool {
+    let mut rows_ref = rows.borrow_mut();
+    let Some((row, current_group)) = rows_ref.get_mut(session_id) else { return false };
+
+    if let Some(parent) = row.widget().parent() {
+        let old_list = if *current_group == DEFAULT_GROUP {
+            Some(default_list.clone())
+        } else {
+            group_widgets.borrow().get(current_group.as_str()).map(|gw| gw.list_box.clone())
+        };
+
+        if let Some(list) = old_list {
+            list.remove(&parent);
+        }
+    }
+
+    let new_list = if target_group == DEFAULT_GROUP {
+        Some(default_list.clone())
+    } else {
+        group_widgets.borrow().get(target_group).map(|gw| gw.list_box.clone())
+    };
+
+    if let Some(list) = new_list {
+        list.append(row.widget());
+    }
+
+    *current_group = target_group.to_string();
+    drop(rows_ref);
+
+    if target_group != DEFAULT_GROUP
+        && let Some(gw) = group_widgets.borrow().get(target_group)
+    {
+        gw.expand();
+    }
+
+    if let Some(ref callback) = *on_moved.borrow() {
+        callback(session_id.to_string(), target_group.to_string(), -1);
+    }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_tab_drop_index;
+
+    #[test]
+    fn compute_tab_drop_index_rejects_self_and_adjacent_noops() {
+        // Drop onto self
+        assert_eq!(compute_tab_drop_index(true, Some(1), 1, true), None);
+        assert_eq!(compute_tab_drop_index(true, Some(1), 1, false), None);
+        // Drop before immediate next sibling (already there)
+        assert_eq!(compute_tab_drop_index(true, Some(0), 1, true), None);
+        // Drop after immediate previous sibling (already there)
+        assert_eq!(compute_tab_drop_index(true, Some(2), 1, false), None);
+    }
+
+    #[test]
+    fn compute_tab_drop_index_reorders_within_same_list() {
+        // Move down: [A(0), B(1), C(2)]
+        assert_eq!(compute_tab_drop_index(true, Some(0), 1, false), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(0), 2, true), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(0), 2, false), Some(2));
+        // Move up: [A(0), B(1), C(2)]
+        assert_eq!(compute_tab_drop_index(true, Some(2), 1, true), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(2), 0, true), Some(0));
+        assert_eq!(compute_tab_drop_index(true, Some(2), 0, false), Some(1));
+    }
+
+    #[test]
+    fn compute_tab_drop_index_moves_across_groups() {
+        assert_eq!(compute_tab_drop_index(false, None, 0, true), Some(0));
+        assert_eq!(compute_tab_drop_index(false, None, 0, false), Some(1));
+        assert_eq!(compute_tab_drop_index(false, None, 2, true), Some(2));
+        assert_eq!(compute_tab_drop_index(false, None, 2, false), Some(3));
+    }
 }

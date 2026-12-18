@@ -363,22 +363,28 @@ impl TabRow {
         }
     }
 
-    pub fn setup_drag_source(&self, dragging_id: Rc<RefCell<String>>) {
+    pub fn setup_drag_source(&self, dragging_id: Rc<RefCell<String>>, on_drag_end: Rc<dyn Fn()>) {
         let drag_source = gtk4::DragSource::new();
         drag_source.set_actions(gdk::DragAction::MOVE);
 
+        let grab_offset = Rc::new(Cell::new((0, 0)));
+
         let container = self.container.clone();
         let dragging_prepare = dragging_id.clone();
-        drag_source.connect_prepare(move |_source, _x, _y| {
+        let grab_prepare = grab_offset.clone();
+        drag_source.connect_prepare(move |_source, x, y| {
+            grab_prepare.set((x as i32, y as i32));
             let session_id = container.widget_name().to_string();
             *dragging_prepare.borrow_mut() = session_id.clone();
             Some(gdk::ContentProvider::for_value(&session_id.to_value()))
         });
 
         let container = self.container.clone();
+        let grab_begin = grab_offset.clone();
         drag_source.connect_drag_begin(move |source, _drag| {
             let paintable = gtk4::WidgetPaintable::new(Some(&container));
-            source.set_icon(Some(&paintable), 0, 0);
+            let (gx, gy) = grab_begin.get();
+            source.set_icon(Some(&paintable), gx, gy);
             container.add_css_class("dragging");
         });
 
@@ -387,23 +393,30 @@ impl TabRow {
         drag_source.connect_drag_end(move |_source, _drag, _delete_data| {
             container.remove_css_class("dragging");
             dragging_end.borrow_mut().clear();
+            on_drag_end();
         });
 
         self.container.add_controller(drag_source);
     }
 
-    /// Set up a drop target that shows a gap below this row and reports drops.
-    /// The `on_drop` callback receives `(dragged_session_id, this_session_id)`.
-    pub fn setup_drop_target<F: Fn(String, String) + 'static>(
+    /// Set up a drop target that shows a top/bottom insertion line based on pointer Y
+    /// and reports drops as `(dragged_session_id, this_session_id, drop_before)`.
+    pub fn setup_drop_target<H, F>(
         &self,
         dragging_id: Rc<RefCell<String>>,
+        on_hover: H,
         on_drop: F,
-    ) {
+    ) where
+        H: Fn(&str, bool) + 'static,
+        F: Fn(String, String, bool) -> bool + 'static,
+    {
         let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
+        let on_hover = Rc::new(on_hover);
 
         let container = self.container.clone();
         let dragging_motion = dragging_id.clone();
-        drop_target.connect_motion(move |_target, _x, _y| {
+        let on_hover_motion = on_hover.clone();
+        drop_target.connect_motion(move |_target, _x, y| {
             let dragged = dragging_motion.borrow();
 
             // Guard: reject group drags so they propagate to the group container's drop target
@@ -412,55 +425,57 @@ impl TabRow {
             }
 
             let target_id = container.widget_name();
+            on_hover_motion(target_id.as_str(), true);
 
-            // Don't show indicator on self
-            if dragged.as_str() == target_id.as_str() {
+            let height = container.height() as f64;
+            let drop_before = height > 0.0 && y < height / 2.0;
+
+            let is_noop = is_row_drop_noop(&container, dragged.as_str(), drop_before);
+            if is_noop {
+                container.remove_css_class("drop-before");
+                container.remove_css_class("drop-after");
                 return gdk::DragAction::MOVE;
             }
 
-            // Don't show indicator on the row directly above the dragged item —
-            // dropping after it would leave the dragged item in the same position.
-            let is_above_dragged = container.parent()
-                .and_then(|p| p.next_sibling())
-                .and_then(|next| next.first_child())
-                .is_some_and(|child| child.widget_name().as_str() == dragged.as_str());
-
-            if is_above_dragged {
-                return gdk::DragAction::MOVE;
+            if drop_before {
+                container.add_css_class("drop-before");
+                container.remove_css_class("drop-after");
+            } else {
+                container.add_css_class("drop-after");
+                container.remove_css_class("drop-before");
             }
 
-            container.add_css_class("drop-after");
             gdk::DragAction::MOVE
         });
 
         let container = self.container.clone();
+        let on_hover_leave = on_hover.clone();
         drop_target.connect_leave(move |_target| {
+            container.remove_css_class("drop-before");
             container.remove_css_class("drop-after");
+            let target_id = container.widget_name();
+            on_hover_leave(target_id.as_str(), false);
         });
 
         let container = self.container.clone();
-        let on_drop = std::rc::Rc::new(on_drop);
-        drop_target.connect_drop(move |_target, value, _x, _y| {
+        let on_drop = Rc::new(on_drop);
+        let on_hover_drop = on_hover;
+        drop_target.connect_drop(move |_target, value, _x, y| {
+            container.remove_css_class("drop-before");
             container.remove_css_class("drop-after");
 
             let Ok(session_id) = value.get::<glib::GString>() else { return false };
             let target_id = container.widget_name().to_string();
+            on_hover_drop(&target_id, false);
 
-            if session_id.as_str() == target_id {
+            let height = container.height() as f64;
+            let drop_before = height > 0.0 && y < height / 2.0;
+
+            if is_row_drop_noop(&container, session_id.as_str(), drop_before) {
                 return false;
             }
 
-            let is_above_dragged = container.parent()
-                .and_then(|p| p.next_sibling())
-                .and_then(|next| next.first_child())
-                .is_some_and(|child| child.widget_name() == session_id.as_str());
-
-            if is_above_dragged {
-                return false;
-            }
-
-            on_drop(session_id.to_string(), target_id);
-            true
+            on_drop(session_id.to_string(), target_id, drop_before)
         });
 
         self.container.add_controller(drop_target);
@@ -503,4 +518,22 @@ impl TabRow {
         self.container.add_controller(gesture);
     }
 
+}
+
+/// Returns true if dropping `dragged_id` before/after `container` would leave
+/// it in the exact same visual position (self, or adjacent sibling on that side).
+fn is_row_drop_noop(container: &GtkBox, dragged_id: &str, drop_before: bool) -> bool {
+    if container.widget_name().as_str() == dragged_id {
+        return true;
+    }
+
+    let adjacent = if drop_before {
+        container.parent().and_then(|p| p.prev_sibling())
+    } else {
+        container.parent().and_then(|p| p.next_sibling())
+    };
+
+    adjacent
+        .and_then(|sib| sib.first_child())
+        .is_some_and(|child| child.widget_name().as_str() == dragged_id)
 }
