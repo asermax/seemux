@@ -116,17 +116,15 @@ paned > separator:hover {{
     padding: 8px 12px;
     border-radius: 6px;
     margin: 2px 6px;
-    transition: background-color 150ms ease, margin 150ms ease;
+    transition: background-color 150ms ease;
 }}
 
 .tab-row.drop-before {{
-    margin-top: 36px;
-    background-color: transparent;
+    box-shadow: inset 0 2px 0 0 {accent};
 }}
 
 .tab-row.drop-after {{
-    margin-bottom: 36px;
-    background-color: transparent;
+    box-shadow: inset 0 -2px 0 0 {accent};
 }}
 
 .tab-row:hover:not(.drop-before):not(.drop-after) {{
@@ -288,6 +286,20 @@ list row:selected {{
     padding: 4px 12px;
 }}
 
+.tab-group-header.group-has-active {{
+    box-shadow: inset 3px 0 0 {accent};
+}}
+
+.tab-group-header.group-has-active .group-name {{
+    color: {text_primary};
+}}
+
+.tab-group-list {{
+    margin-left: 18px;
+    padding-left: 4px;
+    border-left: 1px solid {separator};
+}}
+
 .group-toggle {{
     min-width: 16px;
     min-height: 16px;
@@ -303,6 +315,39 @@ list row:selected {{
     font-weight: 600;
     letter-spacing: 0.5px;
     color: {text_muted};
+}}
+
+.group-dir-label {{
+    font-size: 9px;
+    font-weight: 400;
+    color: alpha({text_muted}, 0.75);
+}}
+
+.group-status-dot {{
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    margin-right: 2px;
+}}
+
+.group-status-dot--error {{
+    background-color: {status_error};
+}}
+
+.group-status-dot--needs-input {{
+    background-color: {status_needs_input};
+}}
+
+.group-status-dot--running {{
+    background-color: {status_running};
+}}
+
+.group-status-dot--completed {{
+    background-color: {status_completed};
+}}
+
+.group-notification-badge {{
+    margin-right: 2px;
 }}
 
 .group-add-btn {{
@@ -354,6 +399,23 @@ list row:selected {{
     border-radius: 6px;
 }}
 
+.tab-group.drop-into-group {{
+    background-color: alpha({accent}, 0.10);
+    border-radius: 6px;
+}}
+
+.tab-group.drop-into-group .tab-group-header {{
+    color: {text_primary};
+}}
+
+.tab-group.drop-into-group .group-name {{
+    color: {accent};
+}}
+
+.tab-group.drop-into-group .tab-group-list {{
+    border-left-color: {accent};
+}}
+
 .tab-group.dragging {{
     opacity: 0.4;
 }}
@@ -386,6 +448,11 @@ window.dropdown-window {{
     border: 2px solid {accent};
     border-radius: 8px;
     padding: 16px;
+}}
+
+.overlay-error {{
+    color: {status_error};
+    font-size: 12px;
 }}
 
 /* Context menu */
@@ -460,5 +527,26 @@ mod tests {
         assert!(css.contains("#282a36")); // window_bg
         assert!(css.contains("#bd93f9")); // accent
         assert!(css.contains("#ff5555")); // status_error
+    }
+
+    #[test]
+    fn generate_css_includes_group_indent_and_non_reflowing_dnd_indicators() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        assert!(css.contains(".tab-group-list"));
+        assert!(css.contains("margin-left: 18px;"));
+        assert!(css.contains(".tab-group.drop-into-group"));
+        assert!(css.contains("box-shadow: inset 0 2px 0 0 #89b4fa;"));
+        assert!(css.contains("box-shadow: inset 0 -2px 0 0 #89b4fa;"));
+        assert!(!css.contains("margin-top: 36px"));
+        assert!(!css.contains("margin-bottom: 36px"));
+    }
+
+    #[test]
+    fn generate_css_styles_group_dir_label_subtly() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        assert!(css.contains(".group-dir-label"));
+        assert!(css.contains("font-size: 9px;"));
+        assert!(css.contains("color: alpha(#585b70, 0.75);"));
+        assert!(!css.contains(".group-dir-icon"));
     }
 }

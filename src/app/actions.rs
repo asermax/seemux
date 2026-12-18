@@ -119,6 +119,34 @@ pub(crate) fn register_tab_actions(
         );
     });
     window.add_action(&action);
+
+    // group-set-dir
+    let sidebar_dir = sidebar.clone();
+    let mgr_dir = manager.clone();
+    let persistence_dir = persistence.clone();
+    let action = gio::SimpleAction::new("group-set-dir", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+
+        let Some(overlay) = sidebar_dir.container.ancestor(Overlay::static_type())
+            .and_downcast::<Overlay>() else { return };
+
+        let current_dir = sidebar_dir.group_working_dir(&group_id);
+        let sidebar = sidebar_dir.clone();
+        let gid = group_id.clone();
+        let p = persistence_dir.clone();
+
+        super::dialogs::show_set_group_dir_overlay(
+            &overlay,
+            &mgr_dir,
+            current_dir.as_deref(),
+            move |new_dir| {
+                sidebar.set_group_working_dir(&gid, new_dir.as_deref());
+                p.mark_dirty();
+            },
+        );
+    });
+    window.add_action(&action);
 }
 
 pub(crate) fn register_terminal_actions(

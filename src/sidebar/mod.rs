@@ -14,7 +14,7 @@ use gtk4::glib;
 use crate::session::{Session, DEFAULT_GROUP};
 use crate::theme::ColorScheme;
 use collapsed_bar::{CollapsedBar, COLLAPSED_WIDTH};
-use tab_group::TabGroupWidget;
+use tab_group::{aggregate_group_summary, GroupSummary, TabGroupWidget};
 use tab_row::TabRow;
 
 const EXPANDED_MIN_WIDTH: i32 = 120;
@@ -65,6 +65,15 @@ pub struct Sidebar {
 struct GroupEntry {
     id: String,
     name: String,
+    working_dir: Option<String>,
+}
+
+/// Snapshot of a named group's persisted state.
+pub struct GroupSnapshot {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub working_dir: Option<String>,
 }
 
 /// Where a newly registered group lands in the sidebar's group list.
@@ -278,10 +287,18 @@ impl Sidebar {
         drop_target.connect_enter(move |_target, _x, _y| {
             let dragged = dragging_enter.borrow();
 
+            // Guard: reject group drags so they propagate to the group container's drop target
+            if dragged.is_empty() {
+                return gdk::DragAction::empty();
+            }
+
             let list = if target_group_enter == DEFAULT_GROUP {
                 Some(default_list_enter.clone())
+            } else if let Some(gw) = group_widgets_enter.borrow().get(&target_group_enter) {
+                gw.container.add_css_class("drop-into-group");
+                if gw.is_collapsed() { None } else { Some(gw.list_box.clone()) }
             } else {
-                group_widgets_enter.borrow().get(&target_group_enter).map(|gw| gw.list_box.clone())
+                None
             };
 
             if let Some(list) = list {
@@ -308,19 +325,15 @@ impl Sidebar {
         drop_target.connect_leave(move |_target| {
             let list = if target_group_leave == DEFAULT_GROUP {
                 Some(default_list_leave.clone())
+            } else if let Some(gw) = group_widgets_leave.borrow().get(&target_group_leave) {
+                gw.container.remove_css_class("drop-into-group");
+                Some(gw.list_box.clone())
             } else {
-                group_widgets_leave.borrow().get(&target_group_leave).map(|gw| gw.list_box.clone())
+                None
             };
 
             if let Some(list) = list {
-                let mut idx = 0;
-
-                while let Some(row) = list.row_at_index(idx) {
-                    if let Some(child) = row.child() {
-                        child.remove_css_class("drop-before");
-                    }
-                    idx += 1;
-                }
+                clear_list_row_indicators(&list);
             }
         });
 
@@ -331,6 +344,8 @@ impl Sidebar {
         let on_moved = self.on_tab_moved.clone();
 
         drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let Ok(session_id) = value.get::<glib::GString>() else { return false };
             let session_id = session_id.to_string();
 
@@ -361,6 +376,7 @@ impl Sidebar {
                 list.insert(row.widget(), 0);
             }
 
+            let old_group = current_group.clone();
             *current_group = target_group.clone();
             drop(rows_ref);
 
@@ -370,6 +386,13 @@ impl Sidebar {
                 && let Some(gw) = group_widgets.borrow().get(target_group.as_str()) {
                     gw.expand();
                 }
+
+            {
+                let rows_ref = rows.borrow();
+                let widgets_ref = group_widgets.borrow();
+                update_group_summary(&old_group, &rows_ref, &widgets_ref);
+                update_group_summary(&target_group, &rows_ref, &widgets_ref);
+            }
 
             if let Some(ref callback) = *on_moved.borrow() {
                 callback(session_id, target_group.clone(), 0);
@@ -382,21 +405,40 @@ impl Sidebar {
     }
 
     /// Fallback drop target on a ListBox — catches drops below all rows (appends to end).
-    /// Shows a highlight when the list is empty so the drop zone is visible.
+    /// Highlights the group container (or empty default list) so the drop zone is clear.
     fn setup_list_fallback_drop_target(&self, list: &ListBox, group_id: &str) {
         let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
 
-        let list_ref = list.clone();
+        let list_enter = list.clone();
+        let group_widgets_enter = self.group_widgets.clone();
+        let target_group_enter = group_id.to_string();
+        let dragging_enter = self.dragging_id.clone();
         drop_target.connect_enter(move |_target, _x, _y| {
-            if list_ref.row_at_index(0).is_none() {
-                list_ref.add_css_class("drop-target-highlight");
+            if dragging_enter.borrow().is_empty() {
+                return gdk::DragAction::empty();
             }
+
+            if target_group_enter == DEFAULT_GROUP {
+                if list_enter.row_at_index(0).is_none() {
+                    list_enter.add_css_class("drop-target-highlight");
+                }
+            } else if let Some(gw) = group_widgets_enter.borrow().get(&target_group_enter) {
+                gw.container.add_css_class("drop-into-group");
+            }
+
             gdk::DragAction::MOVE
         });
 
-        let list_ref = list.clone();
+        let list_leave = list.clone();
+        let group_widgets_leave = self.group_widgets.clone();
+        let target_group_leave = group_id.to_string();
         drop_target.connect_leave(move |_target| {
-            list_ref.remove_css_class("drop-target-highlight");
+            list_leave.remove_css_class("drop-target-highlight");
+            if target_group_leave != DEFAULT_GROUP
+                && let Some(gw) = group_widgets_leave.borrow().get(&target_group_leave)
+            {
+                gw.container.remove_css_class("drop-into-group");
+            }
         });
 
         let rows = self.rows.clone();
@@ -406,54 +448,67 @@ impl Sidebar {
         let on_moved = self.on_tab_moved.clone();
 
         drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let Ok(session_id) = value.get::<glib::GString>() else { return false };
             let session_id = session_id.to_string();
 
-            let mut rows_ref = rows.borrow_mut();
-            let Some((row, current_group)) = rows_ref.get_mut(&session_id) else { return false };
-
-            // Remove from old ListBox
-            if let Some(parent) = row.widget().parent() {
-                let old_list = if *current_group == DEFAULT_GROUP {
-                    Some(default_list.clone())
-                } else {
-                    group_widgets.borrow().get(current_group.as_str()).map(|gw| gw.list_box.clone())
-                };
-
-                if let Some(list) = old_list {
-                    list.remove(&parent);
-                }
-            }
-
-            // Append to target ListBox
-            let new_list = if target_group == DEFAULT_GROUP {
-                Some(default_list.clone())
-            } else {
-                group_widgets.borrow().get(target_group.as_str()).map(|gw| gw.list_box.clone())
-            };
-
-            if let Some(list) = new_list {
-                list.append(row.widget());
-            }
-
-            *current_group = target_group.clone();
-            drop(rows_ref);
-
-            // Expand target group if collapsed — must run after dropping the rows
-            // borrow because on_toggle re-borrows rows.
-            if target_group != DEFAULT_GROUP
-                && let Some(gw) = group_widgets.borrow().get(target_group.as_str()) {
-                    gw.expand();
-                }
-
-            if let Some(ref callback) = *on_moved.borrow() {
-                callback(session_id, target_group.clone(), -1);
-            }
-
-            true
+            move_tab_append_to_group(
+                &session_id,
+                &target_group,
+                &rows,
+                &group_widgets,
+                &default_list,
+                &on_moved,
+            )
         });
 
         list.add_controller(drop_target);
+    }
+
+    /// Fallback tab drop target on a named group's outer container — catches drops on
+    /// margins, borders, empty/collapsed space without conflicting with group reordering (`Variant`).
+    fn setup_group_tab_fallback_drop_target(&self, group_widget: &TabGroupWidget, group_id: &str) {
+        let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
+
+        let container_enter = group_widget.container.clone();
+        let dragging_enter = self.dragging_id.clone();
+        drop_target.connect_enter(move |_target, _x, _y| {
+            if dragging_enter.borrow().is_empty() {
+                return gdk::DragAction::empty();
+            }
+            container_enter.add_css_class("drop-into-group");
+            gdk::DragAction::MOVE
+        });
+
+        let container_leave = group_widget.container.clone();
+        drop_target.connect_leave(move |_target| {
+            container_leave.remove_css_class("drop-into-group");
+        });
+
+        let rows = self.rows.clone();
+        let group_widgets = self.group_widgets.clone();
+        let default_list = self.default_list.clone();
+        let target_group = group_id.to_string();
+        let on_moved = self.on_tab_moved.clone();
+
+        drop_target.connect_drop(move |_target, value, _x, _y| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
+            let Ok(session_id) = value.get::<glib::GString>() else { return false };
+            let session_id = session_id.to_string();
+
+            move_tab_append_to_group(
+                &session_id,
+                &target_group,
+                &rows,
+                &group_widgets,
+                &default_list,
+                &on_moved,
+            )
+        });
+
+        group_widget.container.add_controller(drop_target);
     }
 
     /// Drop target on the "Groups" section header — moves dragged group to first position.
@@ -563,10 +618,31 @@ impl Sidebar {
         let default_list = self.default_list.clone();
         let on_moved = self.on_tab_moved.clone();
 
-        tab_row.setup_drop_target(self.dragging_id.clone(), move |dragged_id, target_id| {
+        let rows_hover = self.rows.clone();
+        let group_widgets_hover = self.group_widgets.clone();
+        let on_hover = move |target_id: &str, hovering: bool| {
+            let group_id = rows_hover
+                .borrow()
+                .get(target_id)
+                .map(|(_, gid)| gid.clone());
+            if let Some(gid) = group_id
+                && gid != DEFAULT_GROUP
+                && let Some(gw) = group_widgets_hover.borrow().get(&gid)
+            {
+                if hovering {
+                    gw.container.add_css_class("drop-into-group");
+                } else {
+                    gw.container.remove_css_class("drop-into-group");
+                }
+            }
+        };
+
+        tab_row.setup_drop_target(self.dragging_id.clone(), on_hover, move |dragged_id, target_id, drop_before| {
+            clear_drop_highlights(&default_list, &group_widgets);
+
             let mut rows_ref = rows.borrow_mut();
 
-            let Some((_, target_group_str)) = rows_ref.get(&target_id) else { return };
+            let Some((_, target_group_str)) = rows_ref.get(&target_id) else { return false };
             let target_group = target_group_str.clone();
 
             // Find the target ListBox and the target row's index
@@ -574,14 +650,14 @@ impl Sidebar {
                 default_list.clone()
             } else {
                 let Some(list) = group_widgets.borrow().get(&target_group).map(|gw| gw.list_box.clone())
-                    else { return };
+                    else { return false };
                 list
             };
 
-            let Some((target_row, _)) = rows_ref.get(&target_id) else { return };
-            let Some(target_index) = row_index_in_list(target_row.widget(), &target_list) else { return };
+            let Some((target_row, _)) = rows_ref.get(&target_id) else { return false };
+            let Some(target_index) = row_index_in_list(target_row.widget(), &target_list) else { return false };
 
-            let Some((dragged_row, current_group)) = rows_ref.get_mut(&dragged_id) else { return };
+            let Some((dragged_row, current_group)) = rows_ref.get_mut(&dragged_id) else { return false };
             let current_group_str = current_group.clone();
 
             let same_list = current_group_str == target_group;
@@ -591,6 +667,15 @@ impl Sidebar {
                 row_index_in_list(dragged_row.widget(), &target_list)
             } else {
                 None
+            };
+
+            let Some(insert_index) = compute_tab_drop_index(
+                same_list,
+                dragged_index,
+                target_index,
+                drop_before,
+            ) else {
+                return false;
             };
 
             // Remove from old ListBox
@@ -606,16 +691,6 @@ impl Sidebar {
                 }
             }
 
-            // Always insert after the target row
-            let mut insert_index = target_index + 1;
-
-            // Adjust for same-list removal shifting indices down
-            if same_list
-                && let Some(di) = dragged_index
-                    && di < insert_index {
-                        insert_index -= 1;
-                    }
-
             // Insert at computed position
             target_list.insert(dragged_row.widget(), insert_index);
 
@@ -629,15 +704,29 @@ impl Sidebar {
                     gw.expand();
                 }
 
+            {
+                let rows_ref = rows.borrow();
+                let widgets_ref = group_widgets.borrow();
+                update_group_summary(&current_group_str, &rows_ref, &widgets_ref);
+                update_group_summary(&target_group, &rows_ref, &widgets_ref);
+            }
+
             if let Some(ref callback) = *on_moved.borrow() {
                 callback(dragged_id, target_group, insert_index);
             }
+
+            true
         });
     }
 
     pub fn add_tab(&self, session: &Session, after: Option<&str>) {
         let tab_row = TabRow::new(&session.id, &session.title);
-        tab_row.setup_drag_source(self.dragging_id.clone());
+        let default_list_end = self.default_list.clone();
+        let group_widgets_end = self.group_widgets.clone();
+        let on_drag_end: Rc<dyn Fn()> = Rc::new(move || {
+            clear_drop_highlights(&default_list_end, &group_widgets_end);
+        });
+        tab_row.setup_drag_source(self.dragging_id.clone(), on_drag_end);
         self.setup_row_drop_target(&tab_row);
 
         let list = self.list_for_group(&session.group_id)
@@ -658,6 +747,8 @@ impl Sidebar {
             session.id.clone(),
             (tab_row, session.group_id.clone()),
         );
+
+        self.refresh_group_summary(&session.group_id);
 
         self.collapsed_bar.add_dot(
             &session.id,
@@ -680,23 +771,24 @@ impl Sidebar {
             }
 
         new_list.append(row.widget());
+        let old_group = current_group.clone();
         *current_group = new_group_id.to_string();
+        drop(rows);
+
+        self.refresh_group_summary(&old_group);
+        self.refresh_group_summary(new_group_id);
     }
 
     pub fn remove_tab(&self, session_id: &str) {
         let removed = self.rows.borrow_mut().remove(session_id);
 
         if let Some((row, group_id)) = removed {
-            let was_peeking = row.is_peeking();
-
             if let Some(parent) = row.widget().parent()
                 && let Some(list) = self.list_for_group(&group_id) {
                     list.remove(&parent);
                 }
 
-            if was_peeking {
-                self.reconcile_group_peek(&group_id);
-            }
+            self.refresh_group_summary(&group_id);
         }
 
         self.collapsed_bar.remove_dot(session_id);
@@ -704,44 +796,27 @@ impl Sidebar {
 
     pub fn set_active(&self, session_id: &str) {
         let rows = self.rows.borrow();
-
-        // Find previously active row: if it was peeking, clear its peek
-        let mut groups_to_reconcile = Vec::new();
+        let mut groups_to_refresh = Vec::new();
 
         for (id, (row, group_id)) in rows.iter() {
             let was_active = row.is_active();
-            row.set_active(id == session_id);
+            let is_now_active = id == session_id;
+            row.set_active(is_now_active);
 
-            if was_active && id != session_id && row.is_peeking()
-                && !row.should_peek()
-            {
-                row.set_peeking(false);
-                groups_to_reconcile.push(group_id.clone());
+            if was_active != is_now_active && *group_id != DEFAULT_GROUP {
+                groups_to_refresh.push(group_id.clone());
             }
         }
-
-        // If the new active tab is in a collapsed group, peek it
-        if let Some((row, group_id)) = rows.get(session_id)
-            && *group_id != DEFAULT_GROUP
-                && self.group_widgets.borrow().get(group_id.as_str()).is_some_and(|gw| gw.is_collapsed())
-            {
-                row.set_peeking(true);
-                groups_to_reconcile.push(group_id.clone());
-            }
 
         drop(rows);
 
-        for gid in &groups_to_reconcile {
-            self.reconcile_group_peek_only(gid);
-        }
-
-        if !groups_to_reconcile.is_empty() {
-            self.refresh_collapsed_bar();
+        for gid in &groups_to_refresh {
+            self.refresh_group_summary(gid);
         }
 
         self.collapsed_bar.update_active(session_id, true);
 
-        // Defer scroll-into-view until GTK has processed layout changes (peek toggles)
+        // Defer scroll-into-view until GTK has processed layout changes
         let collapsed = self.collapsed.clone();
         let rows = self.rows.clone();
         let scroll = self.scroll.clone();
@@ -797,25 +872,30 @@ impl Sidebar {
     }
 
     pub fn update_badge(&self, session_id: &str, count: u32) {
-        if let Some((row, _)) = self.rows.borrow().get(session_id) {
+        let group_id = if let Some((row, gid)) = self.rows.borrow().get(session_id) {
             row.set_badge_count(count);
+            Some(gid.clone())
+        } else {
+            None
+        };
+
+        if let Some(gid) = group_id {
+            self.refresh_group_summary(&gid);
         }
     }
 
     pub fn update_status(&self, session_id: &str, status: &crate::session::SessionStatus) {
-        let is_running = if let Some((row, _)) = self.rows.borrow().get(session_id) {
+        let group_id = if let Some((row, gid)) = self.rows.borrow().get(session_id) {
             row.set_status(status);
-            row.is_running()
+            Some(gid.clone())
         } else {
-            false
+            None
         };
 
         self.collapsed_bar.update_status(session_id, status);
 
-        if is_running {
-            self.peek_tab(session_id);
-        } else {
-            self.unpeek_tab(session_id);
+        if let Some(gid) = group_id {
+            self.refresh_group_summary(&gid);
         }
     }
 
@@ -892,12 +972,19 @@ impl Sidebar {
         self.new_group_btn.connect_clicked(move |_| f());
     }
 
-    pub fn add_group(&self, id: &str, name: &str, placement: GroupPlacement) {
+    pub fn add_group(
+        &self,
+        id: &str,
+        name: &str,
+        working_dir: Option<&str>,
+        placement: GroupPlacement,
+    ) {
         let group_widget = TabGroupWidget::new(id, name);
+        group_widget.set_working_dir(working_dir);
         group_widget.setup_context_menu(id);
         group_widget.setup_drag_source(self.dragging_group_id.clone());
 
-        // Handle peek state when toggling group collapse
+        // Refresh aggregated header indicators when toggling group collapse
         let rows_for_toggle = self.rows.clone();
         let gid_for_toggle = id.to_string();
         let group_widgets_for_toggle = self.group_widgets.clone();
@@ -905,28 +992,11 @@ impl Sidebar {
         let on_expanded = self.on_group_expanded.clone();
         let gid_for_expand = id.to_string();
         group_widget.set_on_toggle(move |collapsed| {
-            let rows = rows_for_toggle.borrow();
-
-            if collapsed {
-                // Collapsing: peek the active tab and tabs with unread notifications
-                for (row, gid) in rows.values() {
-                    if *gid == gid_for_toggle && row.should_peek() {
-                        row.set_peeking(true);
-                    }
-                }
-
+            {
+                let rows = rows_for_toggle.borrow();
                 let group_widgets = group_widgets_for_toggle.borrow();
-                reconcile_peek_for_group(&gid_for_toggle, &rows, &group_widgets);
-            } else {
-                // Expanding: clear peek flags
-                for (row, gid) in rows.values() {
-                    if *gid == gid_for_toggle && row.is_peeking() {
-                        row.set_peeking(false);
-                    }
-                }
+                update_group_summary(&gid_for_toggle, &rows, &group_widgets);
             }
-
-            drop(rows);
 
             if let Some(ref callback) = *on_visibility.borrow() {
                 callback();
@@ -938,9 +1008,10 @@ impl Sidebar {
             }
         });
 
-        // Per-row drop targets handle positioning; header handles collapsed/empty groups
+        // Per-row drop targets handle positioning; header and container handle collapsed/empty groups
         self.setup_list_fallback_drop_target(&group_widget.list_box, id);
         self.setup_header_drop_target(group_widget.header_widget(), id);
+        self.setup_group_tab_fallback_drop_target(&group_widget, id);
 
         // Append at the end first (keeping new_group_btn last), then reposition
         // per `placement`. Mirrors the reorder idiom in setup_group_drop_target.
@@ -979,6 +1050,7 @@ impl Sidebar {
         self.groups.borrow_mut().insert(pos, GroupEntry {
             id: id.to_string(),
             name: name.to_string(),
+            working_dir: working_dir.map(|s| s.to_string()),
         });
         self.group_widgets.borrow_mut().insert(id.to_string(), Rc::new(group_widget));
 
@@ -1040,58 +1112,15 @@ impl Sidebar {
         self.group_widgets.borrow().get(group_id).is_some_and(|gw| gw.is_collapsed())
     }
 
-    /// Make a single tab "peek" out of its collapsed group.
-    pub fn peek_tab(&self, session_id: &str) {
-        let rows = self.rows.borrow();
-        let Some((row, group_id)) = rows.get(session_id) else { return };
-
-        if *group_id == DEFAULT_GROUP {
-            return;
-        }
-
-        let group_id = group_id.clone();
-
-        if !self.group_widgets.borrow().get(&group_id).is_some_and(|gw| gw.is_collapsed()) {
-            return;
-        }
-
-        row.set_peeking(true);
-        drop(rows);
-        self.reconcile_group_peek(&group_id);
-    }
-
-    /// Remove peek state from a tab (skips the active tab, whose peek is managed by `set_active`).
-    pub fn unpeek_tab(&self, session_id: &str) {
-        let rows = self.rows.borrow();
-        let Some((row, group_id)) = rows.get(session_id) else { return };
-
-        if !row.is_peeking() || row.should_peek() {
-            return;
-        }
-
-        let group_id = group_id.clone();
-        row.set_peeking(false);
-        drop(rows);
-        self.reconcile_group_peek(&group_id);
-    }
-
-    /// Reconcile a collapsed group's list_box visibility based on peek state of its rows.
-    /// Also refreshes the collapsed bar if the sidebar is collapsed.
-    fn reconcile_group_peek(&self, group_id: &str) {
-        self.reconcile_group_peek_only(group_id);
-        self.refresh_collapsed_bar();
-    }
-
-    /// Reconcile without refreshing the collapsed bar.
-    /// Use when batching multiple reconciliations — call `refresh_collapsed_bar` once after.
-    fn reconcile_group_peek_only(&self, group_id: &str) {
+    /// Recompute and apply the aggregated header summary for a named group.
+    fn refresh_group_summary(&self, group_id: &str) {
         if group_id == DEFAULT_GROUP {
             return;
         }
 
         let rows = self.rows.borrow();
         let group_widgets = self.group_widgets.borrow();
-        reconcile_peek_for_group(group_id, &rows, &group_widgets);
+        update_group_summary(group_id, &rows, &group_widgets);
     }
 
     pub fn connect_group_new_tab<F: Fn(String) + Clone + 'static>(&self, group_id: &str, f: F) {
@@ -1108,31 +1137,31 @@ impl Sidebar {
         }
     }
 
-    pub fn group_ids(&self) -> Vec<(String, String, bool)> {
+    pub fn group_ids(&self) -> Vec<GroupSnapshot> {
         let widgets = self.group_widgets.borrow();
 
         self.groups.borrow().iter().map(|g| {
             let collapsed = widgets.get(&g.id).is_some_and(|gw| gw.is_collapsed());
-            (g.id.clone(), g.name.clone(), collapsed)
+            GroupSnapshot {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                collapsed,
+                working_dir: g.working_dir.clone(),
+            }
         }).collect()
     }
 
-    /// Return visible session IDs (skipping collapsed groups, but including peeked tabs) in sidebar order.
+    /// Return visible session IDs (skipping collapsed groups) in sidebar order.
     pub fn ordered_visible_session_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
 
         collect_ids_from_list(&self.default_list, &mut ids);
 
-        let rows = self.rows.borrow();
-
         for entry in self.groups.borrow().iter() {
-            if let Some(gw) = self.group_widgets.borrow().get(&entry.id) {
-                if !gw.is_collapsed() {
-                    collect_ids_from_list(&gw.list_box, &mut ids);
-                } else {
-                    // Include peeking tabs from collapsed groups
-                    collect_peeking_ids_from_list(&gw.list_box, &rows, &mut ids);
-                }
+            if let Some(gw) = self.group_widgets.borrow().get(&entry.id)
+                && !gw.is_collapsed()
+            {
+                collect_ids_from_list(&gw.list_box, &mut ids);
             }
         }
 
@@ -1224,46 +1253,47 @@ impl Sidebar {
             widget.set_name(new_name);
         }
     }
+
+    pub fn group_working_dir(&self, group_id: &str) -> Option<String> {
+        self.groups.borrow().iter()
+            .find(|g| g.id == group_id)
+            .and_then(|g| g.working_dir.clone())
+    }
+
+    pub fn set_group_working_dir(&self, group_id: &str, working_dir: Option<&str>) {
+        if let Some(entry) = self.groups.borrow_mut().iter_mut().find(|g| g.id == group_id) {
+            entry.working_dir = working_dir.map(|s| s.to_string());
+        }
+
+        if let Some(widget) = self.group_widgets.borrow().get(group_id) {
+            widget.set_working_dir(working_dir);
+        }
+    }
 }
 
-/// Reconcile a collapsed group's list_box visibility based on peek state of its rows.
-/// Shared between `Sidebar::reconcile_group_peek` and the group toggle callback.
-fn reconcile_peek_for_group(
+/// Recompute and apply the aggregated header indicators for a named group.
+fn update_group_summary(
     group_id: &str,
     rows: &HashMap<String, (TabRow, String)>,
     group_widgets: &HashMap<String, Rc<TabGroupWidget>>,
 ) {
-    let Some(gw) = group_widgets.get(group_id) else { return };
-
-    if !gw.is_collapsed() {
+    if group_id == DEFAULT_GROUP {
         return;
     }
 
-    // Single pass: set per-row visibility and track whether any row is peeking
-    let mut has_peeking = false;
-    let mut idx = 0;
+    let Some(gw) = group_widgets.get(group_id) else { return };
 
-    while let Some(list_row) = gw.list_box.row_at_index(idx) {
-        if let Some(child) = list_row.child() {
-            let sid = child.widget_name().to_string();
-            let is_peeking = rows.get(&sid).is_some_and(|(r, _)| r.is_peeking());
-
-            if is_peeking {
-                has_peeking = true;
-            }
-
-            list_row.set_visible(is_peeking);
-        }
-
-        idx += 1;
+    if !gw.is_collapsed() {
+        gw.set_summary(GroupSummary::default());
+        return;
     }
 
-    if has_peeking {
-        gw.list_box.set_visible(true);
-    } else {
-        gw.restore_all_row_visibility();
-        gw.list_box.set_visible(false);
-    }
+    let summary = aggregate_group_summary(
+        rows.values()
+            .filter(|(_, gid)| gid == group_id)
+            .map(|(row, _)| (row.badge_count(), row.status(), row.is_active())),
+    );
+    gw.set_summary(summary);
 }
 
 fn collect_ids_from_list(list: &ListBox, ids: &mut Vec<String>) {
@@ -1272,27 +1302,6 @@ fn collect_ids_from_list(list: &ListBox, ids: &mut Vec<String>) {
     while let Some(row) = list.row_at_index(idx) {
         if let Some(child) = row.child() {
             ids.push(child.widget_name().to_string());
-        }
-
-        idx += 1;
-    }
-}
-
-/// Collect session IDs of peeking tabs from a ListBox.
-fn collect_peeking_ids_from_list(
-    list: &ListBox,
-    rows: &HashMap<String, (TabRow, String)>,
-    ids: &mut Vec<String>,
-) {
-    let mut idx = 0;
-
-    while let Some(row) = list.row_at_index(idx) {
-        if let Some(child) = row.child() {
-            let sid = child.widget_name().to_string();
-
-            if rows.get(&sid).is_some_and(|(r, _)| r.is_peeking()) {
-                ids.push(sid);
-            }
         }
 
         idx += 1;
@@ -1315,4 +1324,148 @@ fn row_index_in_list(tab_widget: &gtk4::Widget, list: &ListBox) -> Option<i32> {
     }
 
     None
+}
+
+/// Compute the target insertion index when dropping a tab onto another tab row.
+/// Returns `None` if the drop would leave the tab in its exact current position.
+fn compute_tab_drop_index(
+    same_list: bool,
+    dragged_index: Option<i32>,
+    target_index: i32,
+    drop_before: bool,
+) -> Option<i32> {
+    let raw_index = if drop_before { target_index } else { target_index + 1 };
+
+    if same_list {
+        let di = dragged_index?;
+        if di == target_index {
+            return None;
+        }
+        let insert_index = if di < raw_index { raw_index - 1 } else { raw_index };
+        if insert_index == di {
+            return None;
+        }
+        Some(insert_index)
+    } else {
+        Some(raw_index)
+    }
+}
+
+fn clear_list_row_indicators(list: &ListBox) {
+    let mut idx = 0;
+    while let Some(row) = list.row_at_index(idx) {
+        if let Some(child) = row.child() {
+            child.remove_css_class("drop-before");
+            child.remove_css_class("drop-after");
+        }
+        idx += 1;
+    }
+}
+
+fn clear_drop_highlights(
+    default_list: &ListBox,
+    group_widgets: &Rc<RefCell<HashMap<String, Rc<TabGroupWidget>>>>,
+) {
+    default_list.remove_css_class("drop-target-highlight");
+    clear_list_row_indicators(default_list);
+
+    for gw in group_widgets.borrow().values() {
+        gw.container.remove_css_class("drop-into-group");
+        gw.list_box.remove_css_class("drop-target-highlight");
+        clear_list_row_indicators(&gw.list_box);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn move_tab_append_to_group(
+    session_id: &str,
+    target_group: &str,
+    rows: &Rc<RefCell<HashMap<String, (TabRow, String)>>>,
+    group_widgets: &Rc<RefCell<HashMap<String, Rc<TabGroupWidget>>>>,
+    default_list: &ListBox,
+    on_moved: &Rc<RefCell<Option<Box<dyn Fn(String, String, i32)>>>>,
+) -> bool {
+    let mut rows_ref = rows.borrow_mut();
+    let Some((row, current_group)) = rows_ref.get_mut(session_id) else { return false };
+
+    if let Some(parent) = row.widget().parent() {
+        let old_list = if *current_group == DEFAULT_GROUP {
+            Some(default_list.clone())
+        } else {
+            group_widgets.borrow().get(current_group.as_str()).map(|gw| gw.list_box.clone())
+        };
+
+        if let Some(list) = old_list {
+            list.remove(&parent);
+        }
+    }
+
+    let new_list = if target_group == DEFAULT_GROUP {
+        Some(default_list.clone())
+    } else {
+        group_widgets.borrow().get(target_group).map(|gw| gw.list_box.clone())
+    };
+
+    if let Some(list) = new_list {
+        list.append(row.widget());
+    }
+
+    let old_group = current_group.clone();
+    *current_group = target_group.to_string();
+    drop(rows_ref);
+
+    if target_group != DEFAULT_GROUP
+        && let Some(gw) = group_widgets.borrow().get(target_group)
+    {
+        gw.expand();
+    }
+
+    {
+        let rows_ref = rows.borrow();
+        let widgets_ref = group_widgets.borrow();
+        update_group_summary(&old_group, &rows_ref, &widgets_ref);
+        update_group_summary(target_group, &rows_ref, &widgets_ref);
+    }
+
+    if let Some(ref callback) = *on_moved.borrow() {
+        callback(session_id.to_string(), target_group.to_string(), -1);
+    }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_tab_drop_index;
+
+    #[test]
+    fn compute_tab_drop_index_rejects_self_and_adjacent_noops() {
+        // Drop onto self
+        assert_eq!(compute_tab_drop_index(true, Some(1), 1, true), None);
+        assert_eq!(compute_tab_drop_index(true, Some(1), 1, false), None);
+        // Drop before immediate next sibling (already there)
+        assert_eq!(compute_tab_drop_index(true, Some(0), 1, true), None);
+        // Drop after immediate previous sibling (already there)
+        assert_eq!(compute_tab_drop_index(true, Some(2), 1, false), None);
+    }
+
+    #[test]
+    fn compute_tab_drop_index_reorders_within_same_list() {
+        // Move down: [A(0), B(1), C(2)]
+        assert_eq!(compute_tab_drop_index(true, Some(0), 1, false), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(0), 2, true), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(0), 2, false), Some(2));
+        // Move up: [A(0), B(1), C(2)]
+        assert_eq!(compute_tab_drop_index(true, Some(2), 1, true), Some(1));
+        assert_eq!(compute_tab_drop_index(true, Some(2), 0, true), Some(0));
+        assert_eq!(compute_tab_drop_index(true, Some(2), 0, false), Some(1));
+    }
+
+    #[test]
+    fn compute_tab_drop_index_moves_across_groups() {
+        assert_eq!(compute_tab_drop_index(false, None, 0, true), Some(0));
+        assert_eq!(compute_tab_drop_index(false, None, 0, false), Some(1));
+        assert_eq!(compute_tab_drop_index(false, None, 2, true), Some(2));
+        assert_eq!(compute_tab_drop_index(false, None, 2, false), Some(3));
+    }
 }

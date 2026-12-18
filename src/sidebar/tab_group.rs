@@ -7,6 +7,117 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::{Box as GtkBox, Button, GestureClick, Label, ListBox, Orientation, PopoverMenu, SelectionMode, Widget};
 
+use crate::session::SessionStatus;
+
+const STATUS_DOT_CLASSES: &[&str] = &[
+    "group-status-dot--error",
+    "group-status-dot--needs-input",
+    "group-status-dot--running",
+    "group-status-dot--completed",
+];
+
+/// Aggregated attention state for tabs inside a group (shown on the header when collapsed).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GroupSummary {
+    pub unread_count: u32,
+    pub status: Option<SessionStatus>,
+    pub has_active: bool,
+}
+
+/// Priority rank for group status aggregation (higher wins).
+fn status_priority(status: SessionStatus) -> u8 {
+    match status {
+        SessionStatus::Error => 4,
+        SessionStatus::NeedsInput => 3,
+        SessionStatus::Running => 2,
+        SessionStatus::Completed => 1,
+        SessionStatus::Idle | SessionStatus::Exited => 0,
+    }
+}
+
+fn status_dot_css_class(status: SessionStatus) -> Option<&'static str> {
+    match status {
+        SessionStatus::Error => Some("group-status-dot--error"),
+        SessionStatus::NeedsInput => Some("group-status-dot--needs-input"),
+        SessionStatus::Running => Some("group-status-dot--running"),
+        SessionStatus::Completed => Some("group-status-dot--completed"),
+        SessionStatus::Idle | SessionStatus::Exited => None,
+    }
+}
+
+/// Aggregate unread notification counts, highest-priority status, and active state across tabs.
+pub fn aggregate_group_summary(
+    tabs: impl IntoIterator<Item = (u32, SessionStatus, bool)>,
+) -> GroupSummary {
+    let mut summary = GroupSummary::default();
+    let mut best_priority = 0u8;
+
+    for (unread, status, active) in tabs {
+        summary.unread_count = summary.unread_count.saturating_add(unread);
+        summary.has_active |= active;
+
+        let prio = status_priority(status);
+        if prio > best_priority {
+            best_priority = prio;
+            summary.status = Some(status);
+        }
+    }
+
+    summary
+}
+
+fn apply_summary_widgets(
+    header: &GtkBox,
+    status_dot: &GtkBox,
+    badge_label: &Label,
+    collapsed: bool,
+    summary: GroupSummary,
+) {
+    for class in STATUS_DOT_CLASSES {
+        status_dot.remove_css_class(class);
+    }
+
+    if !collapsed {
+        status_dot.set_visible(false);
+        status_dot.set_tooltip_text(None);
+        badge_label.set_visible(false);
+        badge_label.set_tooltip_text(None);
+        header.remove_css_class("group-has-active");
+        return;
+    }
+
+    if let Some(status) = summary.status
+        && let Some(class) = status_dot_css_class(status)
+    {
+        status_dot.add_css_class(class);
+        status_dot.set_tooltip_text(Some(status.label()));
+        status_dot.set_visible(true);
+    } else {
+        status_dot.set_tooltip_text(None);
+        status_dot.set_visible(false);
+    }
+
+    if summary.unread_count > 0 {
+        badge_label.set_text(&summary.unread_count.to_string());
+        let tooltip = if summary.unread_count == 1 {
+            "1 unread notification".to_string()
+        } else {
+            format!("{} unread notifications", summary.unread_count)
+        };
+        badge_label.set_tooltip_text(Some(&tooltip));
+        badge_label.set_visible(true);
+    } else {
+        badge_label.set_tooltip_text(None);
+        badge_label.set_visible(false);
+    }
+
+    if summary.has_active {
+        header.add_css_class("group-has-active");
+    } else {
+        header.remove_css_class("group-has-active");
+    }
+}
+
 /// A named, collapsible group of tabs in the sidebar.
 pub struct TabGroupWidget {
     pub container: GtkBox,
@@ -16,6 +127,9 @@ pub struct TabGroupWidget {
     collapsed: Rc<Cell<bool>>,
     toggle_label: Label,
     name_label: Label,
+    dir_label: Label,
+    status_dot: GtkBox,
+    badge_label: Label,
     #[allow(clippy::type_complexity)]
     on_toggle: Rc<RefCell<Option<Box<dyn Fn(bool)>>>>,
 }
@@ -28,24 +142,53 @@ impl TabGroupWidget {
 
         let header = GtkBox::new(Orientation::Horizontal, 4);
         header.add_css_class("tab-group-header");
+        header.set_cursor_from_name(Some("pointer"));
 
         let toggle_label = Label::new(Some("\u{25bc}")); // ▼
         toggle_label.add_css_class("group-toggle");
+        toggle_label.set_valign(gtk4::Align::Center);
+
+        let title_box = GtkBox::new(Orientation::Vertical, 1);
+        title_box.set_hexpand(true);
+        title_box.set_valign(gtk4::Align::Center);
 
         let name_label = Label::new(Some(name));
         name_label.add_css_class("group-name");
-        name_label.set_hexpand(true);
         name_label.set_xalign(0.0);
         name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
+        let dir_label = Label::new(None);
+        dir_label.add_css_class("group-dir-label");
+        dir_label.set_xalign(0.0);
+        dir_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
+        dir_label.set_visible(false);
+
+        title_box.append(&name_label);
+        title_box.append(&dir_label);
+
+        let status_dot = GtkBox::new(Orientation::Horizontal, 0);
+        status_dot.add_css_class("group-status-dot");
+        status_dot.set_valign(gtk4::Align::Center);
+        status_dot.set_visible(false);
+
+        let badge_label = Label::new(None);
+        badge_label.add_css_class("notification-badge");
+        badge_label.add_css_class("group-notification-badge");
+        badge_label.set_valign(gtk4::Align::Center);
+        badge_label.set_visible(false);
+
         let add_btn = Button::with_label("+");
         add_btn.add_css_class("group-add-btn");
+        add_btn.set_valign(gtk4::Align::Center);
 
         header.append(&toggle_label);
-        header.append(&name_label);
+        header.append(&title_box);
+        header.append(&status_dot);
+        header.append(&badge_label);
         header.append(&add_btn);
 
         let list_box = ListBox::new();
+        list_box.add_css_class("tab-group-list");
         list_box.set_selection_mode(SelectionMode::None);
         list_box.set_size_request(-1, 36);
 
@@ -63,6 +206,9 @@ impl TabGroupWidget {
         let on_toggle: Rc<RefCell<Option<Box<dyn Fn(bool)>>>> = Rc::new(RefCell::new(None));
 
         // Left-click on header toggles collapse
+        let header_toggle = header.clone();
+        let status_dot_toggle = status_dot.clone();
+        let badge_label_toggle = badge_label.clone();
         let list_box_toggle = list_box.clone();
         let toggle_label_ref = toggle_label.clone();
         let collapsed_ref = collapsed.clone();
@@ -77,12 +223,13 @@ impl TabGroupWidget {
             collapsed_ref.set(new_state);
 
             if !new_state {
-                // Expanding: restore all row visibility (peek may have hidden some)
-                let mut idx = 0;
-                while let Some(row) = list_box_toggle.row_at_index(idx) {
-                    row.set_visible(true);
-                    idx += 1;
-                }
+                apply_summary_widgets(
+                    &header_toggle,
+                    &status_dot_toggle,
+                    &badge_label_toggle,
+                    false,
+                    GroupSummary::default(),
+                );
             }
 
             list_box_toggle.set_visible(!new_state);
@@ -103,6 +250,9 @@ impl TabGroupWidget {
             collapsed,
             toggle_label,
             name_label,
+            dir_label,
+            status_dot,
+            badge_label,
             on_toggle,
         }
     }
@@ -119,6 +269,22 @@ impl TabGroupWidget {
         self.name_label.set_text(name);
     }
 
+    pub fn set_working_dir(&self, working_dir: Option<&str>) {
+        match working_dir.filter(|p| !p.trim().is_empty()) {
+            Some(path) => {
+                let display = crate::session::manager::display_path(path);
+                self.dir_label.set_text(&display);
+                self.dir_label.set_visible(true);
+                self.header.set_tooltip_text(Some(&display));
+            }
+            None => {
+                self.dir_label.set_text("");
+                self.dir_label.set_visible(false);
+                self.header.set_tooltip_text(None);
+            }
+        }
+    }
+
     pub fn is_collapsed(&self) -> bool {
         self.collapsed.get()
     }
@@ -127,7 +293,13 @@ impl TabGroupWidget {
     pub fn expand(&self) {
         if self.collapsed.get() {
             self.collapsed.set(false);
-            self.restore_all_row_visibility();
+            apply_summary_widgets(
+                &self.header,
+                &self.status_dot,
+                &self.badge_label,
+                false,
+                GroupSummary::default(),
+            );
             self.list_box.set_visible(true);
             self.toggle_label.set_text("\u{25bc}"); // ▼
 
@@ -150,13 +322,15 @@ impl TabGroupWidget {
         }
     }
 
-    /// Make all rows in the group visible (undoes per-row hiding from peek).
-    pub fn restore_all_row_visibility(&self) {
-        let mut idx = 0;
-        while let Some(row) = self.list_box.row_at_index(idx) {
-            row.set_visible(true);
-            idx += 1;
-        }
+    /// Update the aggregated summary indicators shown on the header when collapsed.
+    pub fn set_summary(&self, summary: GroupSummary) {
+        apply_summary_widgets(
+            &self.header,
+            &self.status_dot,
+            &self.badge_label,
+            self.collapsed.get(),
+            summary,
+        );
     }
 
     pub fn set_on_toggle<F: Fn(bool) + 'static>(&self, f: F) {
@@ -267,6 +441,7 @@ impl TabGroupWidget {
     pub fn setup_context_menu(&self, group_id: &str) {
         let menu = gio::Menu::new();
         menu.append(Some("Rename Group"), Some(&format!("win.group-rename('{group_id}')")));
+        menu.append(Some("Set Directory"), Some(&format!("win.group-set-dir('{group_id}')")));
         menu.append(Some("Delete Group"), Some(&format!("win.group-delete('{group_id}')")));
 
         let popover = PopoverMenu::from_model(Some(&menu));
@@ -282,5 +457,91 @@ impl TabGroupWidget {
         });
 
         self.header.add_controller(gesture);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_group_summary_empty_group_is_default() {
+        assert_eq!(aggregate_group_summary([]), GroupSummary::default());
+    }
+
+    #[test]
+    fn aggregate_group_summary_ignores_idle_and_exited_statuses() {
+        let summary = aggregate_group_summary([
+            (0, SessionStatus::Idle, false),
+            (0, SessionStatus::Exited, false),
+        ]);
+        assert_eq!(summary, GroupSummary {
+            unread_count: 0,
+            status: None,
+            has_active: false,
+        });
+    }
+
+    #[test]
+    fn aggregate_group_summary_sums_unread_and_saturates() {
+        let summary = aggregate_group_summary([
+            (2, SessionStatus::Idle, false),
+            (5, SessionStatus::Idle, false),
+        ]);
+        assert_eq!(summary.unread_count, 7);
+
+        let saturated = aggregate_group_summary([
+            (u32::MAX, SessionStatus::Idle, false),
+            (3, SessionStatus::Idle, false),
+        ]);
+        assert_eq!(saturated.unread_count, u32::MAX);
+    }
+
+    #[test]
+    fn aggregate_group_summary_picks_highest_priority_status() {
+        // Completed < Running < NeedsInput < Error
+        assert_eq!(
+            aggregate_group_summary([
+                (0, SessionStatus::Idle, false),
+                (0, SessionStatus::Completed, false),
+            ]).status,
+            Some(SessionStatus::Completed)
+        );
+        assert_eq!(
+            aggregate_group_summary([
+                (0, SessionStatus::Completed, false),
+                (0, SessionStatus::Running, false),
+            ]).status,
+            Some(SessionStatus::Running)
+        );
+        assert_eq!(
+            aggregate_group_summary([
+                (0, SessionStatus::Running, false),
+                (0, SessionStatus::NeedsInput, false),
+                (0, SessionStatus::Completed, false),
+            ]).status,
+            Some(SessionStatus::NeedsInput)
+        );
+        assert_eq!(
+            aggregate_group_summary([
+                (0, SessionStatus::NeedsInput, false),
+                (0, SessionStatus::Error, false),
+                (0, SessionStatus::Running, false),
+            ]).status,
+            Some(SessionStatus::Error)
+        );
+    }
+
+    #[test]
+    fn aggregate_group_summary_tracks_active_tab() {
+        let summary = aggregate_group_summary([
+            (0, SessionStatus::Idle, false),
+            (1, SessionStatus::Running, true),
+        ]);
+        assert_eq!(summary, GroupSummary {
+            unread_count: 1,
+            status: Some(SessionStatus::Running),
+            has_active: true,
+        });
     }
 }
