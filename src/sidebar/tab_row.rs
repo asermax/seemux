@@ -216,6 +216,14 @@ impl TabRow {
         }
     }
 
+    pub fn set_color_index(&self, color_index: usize) {
+        for i in 0..crate::theme::TAB_COLOR_COUNT {
+            self.container.remove_css_class(&crate::theme::tab_color_class(i));
+        }
+        self.container
+            .add_css_class(&crate::theme::tab_color_class(color_index));
+    }
+
     pub fn current_title(&self) -> String {
         self.title_label.text().to_string()
     }

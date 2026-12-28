@@ -38,6 +38,9 @@ pub struct Session {
     pub created_at: i64,
     pub cwd: Option<String>,
     pub group_id: String,
+    /// Round-robin palette slot index used to color the tab indicator and split slot border.
+    #[serde(default)]
+    pub color_index: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -93,6 +96,7 @@ impl Session {
                 .unwrap_or(0),
             cwd: None,
             group_id: DEFAULT_GROUP.to_string(),
+            color_index: 0,
         }
     }
 

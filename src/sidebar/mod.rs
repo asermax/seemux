@@ -637,6 +637,7 @@ impl Sidebar {
 
     pub fn add_tab(&self, session: &Session, after: Option<&str>) {
         let tab_row = TabRow::new(&session.id, &session.title);
+        tab_row.set_color_index(session.color_index);
         tab_row.setup_drag_source(self.dragging_id.clone());
         self.setup_row_drop_target(&tab_row);
 

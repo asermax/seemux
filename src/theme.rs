@@ -1,3 +1,10 @@
+pub const TAB_COLOR_COUNT: usize = 8;
+
+/// Return the CSS class name for a tab's palette color slot (`tab-color-0` .. `tab-color-7`).
+pub fn tab_color_class(index: usize) -> String {
+    format!("tab-color-{}", index % TAB_COLOR_COUNT)
+}
+
 pub struct ColorScheme {
     pub name: &'static str,
 
@@ -10,6 +17,7 @@ pub struct ColorScheme {
     pub window_bg: &'static str,
     pub sidebar_bg: &'static str,
     pub accent: &'static str,
+    pub tab_colors: [&'static str; TAB_COLOR_COUNT],
     pub text_primary: &'static str,
     pub text_secondary: &'static str,
     pub text_muted: &'static str,
@@ -40,6 +48,16 @@ pub static CATPPUCCIN_MOCHA: ColorScheme = ColorScheme {
     window_bg: "#1e1e2e",
     sidebar_bg: "#181825",
     accent: "#89b4fa",
+    tab_colors: [
+        "#89b4fa", // blue
+        "#a6e3a1", // green
+        "#fab387", // peach
+        "#cba6f7", // mauve
+        "#94e2d5", // teal
+        "#f38ba8", // red/pink
+        "#f9e2af", // yellow
+        "#74c7ec", // sapphire
+    ],
     text_primary: "#cdd6f4",
     text_secondary: "#a6adc8",
     text_muted: "#585b70",
@@ -69,6 +87,16 @@ pub static DRACULA: ColorScheme = ColorScheme {
     window_bg: "#282a36",
     sidebar_bg: "#21222c",
     accent: "#bd93f9",
+    tab_colors: [
+        "#bd93f9", // purple
+        "#50fa7b", // green
+        "#ffb86c", // orange
+        "#8be9fd", // cyan
+        "#ff79c6", // pink
+        "#f1fa8c", // yellow
+        "#ff5555", // red
+        "#d6acff", // lavender
+    ],
     text_primary: "#f8f8f2",
     text_secondary: "#bfbfbf",
     text_muted: "#6272a4",
@@ -92,6 +120,54 @@ pub fn get_scheme(name: &str) -> &'static ColorScheme {
 }
 
 pub fn generate_css(s: &ColorScheme) -> String {
+    let mut tab_color_rules = String::new();
+    for (i, color) in s.tab_colors.iter().enumerate() {
+        tab_color_rules.push_str(&format!(
+r#"
+.tab-row.tab-color-{i}.active {{
+    background-color: alpha({color}, 0.14);
+}}
+
+.tab-row.tab-color-{i}.active .active-indicator {{
+    background-color: {color};
+}}
+
+.tab-row.tab-color-{i}.split-visible:not(.active) {{
+    background-color: alpha({color}, 0.08);
+}}
+
+.tab-row.tab-color-{i}.split-visible:not(.active) .active-indicator {{
+    background-color: alpha({color}, 0.55);
+}}
+
+.tab-row.tab-color-{i}:not(.active):not(.split-visible) .active-indicator {{
+    background-color: alpha({color}, 0.25);
+}}
+
+.session-slot.tab-color-{i} {{
+    border-color: alpha({color}, 0.35);
+}}
+
+.session-slot.tab-color-{i} .session-slot-header {{
+    border-top: 2px solid alpha({color}, 0.45);
+}}
+
+.session-slot.tab-color-{i}.session-slot--focused {{
+    border-color: {color};
+}}
+
+.session-slot.tab-color-{i}.session-slot--focused .session-slot-header {{
+    border-top: 2px solid {color};
+    background-color: alpha({color}, 0.12);
+}}
+
+.session-slot.tab-color-{i}.session-slot--focused .session-slot-title {{
+    color: {color};
+}}
+"#
+        ));
+    }
+
     format!(
 r#"/* seemux — generated theme: {name} */
 
@@ -469,6 +545,7 @@ paned.sidebar-locked > separator {{
     color: {text_primary};
     background-color: {surface_hover};
 }}
+{tab_color_rules}
 "#,
         name = s.name,
         window_bg = s.window_bg,
@@ -511,5 +588,16 @@ mod tests {
         assert!(css.contains("#282a36")); // window_bg
         assert!(css.contains("#bd93f9")); // accent
         assert!(css.contains("#ff5555")); // status_error
+    }
+
+    #[test]
+    fn generate_css_includes_per_tab_palette_classes() {
+        let css = generate_css(&CATPPUCCIN_MOCHA);
+        for i in 0..TAB_COLOR_COUNT {
+            assert!(css.contains(&format!(".tab-row.tab-color-{i}.active")));
+            assert!(css.contains(&format!(".session-slot.tab-color-{i}.session-slot--focused")));
+        }
+        assert_eq!(tab_color_class(0), "tab-color-0");
+        assert_eq!(tab_color_class(TAB_COLOR_COUNT + 2), "tab-color-2");
     }
 }

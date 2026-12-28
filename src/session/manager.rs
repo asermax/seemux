@@ -221,6 +221,8 @@ pub struct SessionManager {
     slot_title_labels: Rc<RefCell<HashMap<String, Label>>>,
     /// Weak self-handle used by split slot header buttons/clicks
     self_weak: Weak<RefCell<SessionManager>>,
+    /// Round-robin counter assigning each new session a distinct palette color index
+    next_color_index: Cell<usize>,
 }
 
 impl SessionManager {
@@ -251,6 +253,7 @@ impl SessionManager {
             slot_containers: HashMap::new(),
             slot_title_labels: Rc::new(RefCell::new(HashMap::new())),
             self_weak: Weak::new(),
+            next_color_index: Cell::new(0),
         }));
 
         mgr.borrow_mut().self_weak = Rc::downgrade(&mgr);
@@ -452,10 +455,15 @@ impl SessionManager {
     /// Register a fully-built session + split view into the UI and internal collections.
     fn register_session(
         &mut self,
-        session: Session,
+        mut session: Session,
         split_view: SplitView,
         active_hint: Option<&str>,
     ) -> String {
+        let color_index = self.next_color_index.get() % crate::theme::TAB_COLOR_COUNT;
+        self.next_color_index
+            .set(self.next_color_index.get().wrapping_add(1));
+        session.color_index = color_index;
+
         let id = session.id.clone();
         let widget = split_view.build_widget();
 
@@ -885,8 +893,14 @@ impl SessionManager {
                 body.set_hexpand(true);
                 body.set_vexpand(true);
 
+                let color_index = self
+                    .find_session(session_id)
+                    .map(|s| s.color_index)
+                    .unwrap_or(0);
+
                 let slot_box = gtk4::Box::new(Orientation::Vertical, 0);
                 slot_box.add_css_class("session-slot");
+                slot_box.add_css_class(&crate::theme::tab_color_class(color_index));
                 if focused_slot == Some(slot_id.as_str()) {
                     slot_box.add_css_class("session-slot--focused");
                 }
