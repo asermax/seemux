@@ -89,6 +89,7 @@ impl DropdownWindow {
             config.clone(),
             notification_store.clone(),
         );
+        state.register_manager(&manager);
 
         // Border wrapper with overlay for centered dialogs
         let content = GtkBox::new(Orientation::Vertical, 0);

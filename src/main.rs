@@ -57,8 +57,12 @@ fn main() -> glib::ExitCode {
         let state = Rc::new(AppState::new(quake));
 
         // Load theme CSS once for the display
-        let scheme = theme::get_scheme(&state.config.borrow().color_scheme);
-        let css_content = theme::generate_css(scheme);
+        let (color_scheme, zoom) = {
+            let cfg = state.config.borrow();
+            (cfg.color_scheme.clone(), cfg.zoom)
+        };
+        let scheme = theme::get_scheme(&color_scheme);
+        let css_content = theme::generate_css(scheme, zoom);
         let provider = gtk4::CssProvider::new();
         provider.load_from_string(&css_content);
         gtk4::style_context_add_provider_for_display(
@@ -66,6 +70,7 @@ fn main() -> glib::ExitCode {
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        state.set_theme_provider(provider);
 
         APP_STATE.with(|s| *s.borrow_mut() = Some(state));
     });

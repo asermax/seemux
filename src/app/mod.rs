@@ -68,6 +68,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let manager = SessionManager::new(
         stack.clone(), sidebar.clone(), socket_path, config.clone(), notification_store.clone(),
     );
+    state.register_manager(&manager);
 
     // Wrap content in overlay for centered dialogs
     let overlay = Overlay::new();
@@ -137,7 +138,8 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         None
     }));
 
-    keyboard::setup_keyboard_shortcuts(&window, &manager, &sidebar, &notification_store, on_new_tab, extra_handler);
+    keyboard::setup_keyboard_shortcuts(&window, state, &manager, &sidebar, &notification_store, on_new_tab, extra_handler);
+    keyboard::setup_zoom_scroll(&window, state);
 
     // Hide tab-index overlays when the window loses focus — the Alt key
     // release event is swallowed by the window manager during Alt+Tab.
@@ -297,12 +299,14 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     keyboard::setup_keyboard_shortcuts(
         dropdown.window(),
+        state,
         &dropdown.manager,
         &dropdown.sidebar,
         &dropdown.notification_store,
         on_new_tab,
         extra_handler,
     );
+    keyboard::setup_zoom_scroll(dropdown.window(), state);
 
     // Track non-modifier keypresses so we can distinguish spurious focus
     // loss (e.g. wl-copy briefly stealing focus) from intentional switches.

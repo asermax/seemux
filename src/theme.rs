@@ -91,7 +91,44 @@ pub fn get_scheme(name: &str) -> &'static ColorScheme {
         .unwrap_or(&&CATPPUCCIN_MOCHA)
 }
 
-pub fn generate_css(s: &ColorScheme) -> String {
+fn scale_font_px(base: f64, zoom: f64) -> String {
+    let scaled = (base * zoom).max(1.0);
+    let rounded = (scaled * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{}px", rounded.round() as i32)
+    } else {
+        format!("{rounded:.1}px")
+    }
+}
+
+fn scale_int_px(base: f64, zoom: f64) -> String {
+    format!("{}px", (base * zoom).round().max(1.0) as i32)
+}
+
+pub fn generate_css(s: &ColorScheme, zoom: f64) -> String {
+    let zoom = crate::config::clamp_zoom(zoom);
+    let zoom_pct = (zoom * 100.0).round() as i32;
+
+    let fs_9 = scale_font_px(9.0, zoom);
+    let fs_10 = scale_font_px(10.0, zoom);
+    let fs_11 = scale_font_px(11.0, zoom);
+    let fs_12 = scale_font_px(12.0, zoom);
+    let fs_13 = scale_font_px(13.0, zoom);
+    let fs_14 = scale_font_px(14.0, zoom);
+
+    let pad_2 = scale_int_px(2.0, zoom);
+    let pad_4 = scale_int_px(4.0, zoom);
+    let pad_6 = scale_int_px(6.0, zoom);
+    let pad_8 = scale_int_px(8.0, zoom);
+    let pad_12 = scale_int_px(12.0, zoom);
+
+    let sz_16 = scale_int_px(16.0, zoom);
+    let sz_20 = scale_int_px(20.0, zoom);
+
+    let rad_4 = scale_int_px(4.0, zoom);
+    let rad_6 = scale_int_px(6.0, zoom);
+    let rad_8 = scale_int_px(8.0, zoom);
+
     format!(
 r#"/* seemux — generated theme: {name} */
 
@@ -101,7 +138,8 @@ window {{
 
 .sidebar {{
     background-color: {sidebar_bg};
-    padding: 6px 0;
+    padding: {pad_6} 0;
+    font-size: {zoom_pct}%;
 }}
 
 paned > separator {{
@@ -113,9 +151,9 @@ paned > separator:hover {{
 }}
 
 .tab-row {{
-    padding: 8px 12px;
-    border-radius: 6px;
-    margin: 2px 6px;
+    padding: {pad_8} {pad_12};
+    border-radius: {rad_6};
+    margin: {pad_2} {pad_6};
     transition: background-color 150ms ease, margin 150ms ease;
 }}
 
@@ -150,7 +188,7 @@ paned > separator:hover {{
 
 .tab-folder-icon {{
     color: {text_muted};
-    font-size: 12px;
+    font-size: {fs_12};
 }}
 
 .tab-row.active .tab-folder-icon {{
@@ -159,7 +197,7 @@ paned > separator:hover {{
 
 .tab-title {{
     color: {text_primary};
-    font-size: 13px;
+    font-size: {fs_13};
     font-weight: 500;
 }}
 
@@ -168,12 +206,12 @@ paned > separator:hover {{
 }}
 
 .tab-branch {{
-    font-size: 10px;
+    font-size: {fs_10};
     color: {text_muted};
 }}
 
 .tab-pr {{
-    font-size: 10px;
+    font-size: {fs_10};
     color: {accent};
 }}
 
@@ -182,21 +220,21 @@ paned > separator:hover {{
 }}
 
 .tab-index {{
-    font-size: 10px;
+    font-size: {fs_10};
     font-weight: 700;
-    min-width: 16px;
-    min-height: 16px;
-    border-radius: 4px;
-    padding: 0 4px;
+    min-width: {sz_16};
+    min-height: {sz_16};
+    border-radius: {rad_4};
+    padding: 0 {pad_4};
     color: {text_muted};
 }}
 
 .tab-close-btn {{
     opacity: 0;
-    padding: 2px;
-    min-width: 20px;
-    min-height: 20px;
-    border-radius: 4px;
+    padding: {pad_2};
+    min-width: {sz_20};
+    min-height: {sz_20};
+    border-radius: {rad_4};
     border: none;
     background: none;
     transition: opacity 150ms ease, background-color 150ms ease;
@@ -214,12 +252,12 @@ paned > separator:hover {{
 .notification-badge {{
     background-color: {accent};
     color: {sidebar_bg};
-    font-size: 9px;
+    font-size: {fs_9};
     font-weight: 700;
-    min-width: 16px;
-    min-height: 16px;
-    border-radius: 8px;
-    padding: 0 4px;
+    min-width: {sz_16};
+    min-height: {sz_16};
+    border-radius: {rad_8};
+    padding: 0 {pad_4};
 }}
 
 .tab-row.active .notification-badge {{
@@ -228,7 +266,7 @@ paned > separator:hover {{
 }}
 
 .status-pill {{
-    font-size: 10px;
+    font-size: {fs_10};
     font-weight: 500;
     padding: 0;
 }}
@@ -255,18 +293,18 @@ paned > separator:hover {{
 
 .tab-notification-preview {{
     color: {text_muted};
-    font-size: 11px;
+    font-size: {fs_11};
     font-style: italic;
 }}
 
 .tab-rename-entry {{
-    padding: 0 4px;
-    min-height: 20px;
-    font-size: 13px;
+    padding: 0 {pad_4};
+    min-height: {sz_20};
+    font-size: {fs_13};
     background-color: {separator};
     color: {text_primary};
     border: 1px solid {accent};
-    border-radius: 4px;
+    border-radius: {rad_4};
 }}
 
 list row {{
@@ -281,38 +319,38 @@ list row:selected {{
 /* Tab groups */
 
 .tab-group {{
-    margin-top: 4px;
+    margin-top: {pad_4};
 }}
 
 .tab-group-header {{
-    padding: 4px 12px;
+    padding: {pad_4} {pad_12};
 }}
 
 .group-toggle {{
-    min-width: 16px;
-    min-height: 16px;
+    min-width: {sz_16};
+    min-height: {sz_16};
     padding: 0;
     background: none;
     border: none;
     color: {text_muted};
-    font-size: 10px;
+    font-size: {fs_10};
 }}
 
 .group-name {{
-    font-size: 11px;
+    font-size: {fs_11};
     font-weight: 600;
     letter-spacing: 0.5px;
     color: {text_muted};
 }}
 
 .group-add-btn {{
-    min-width: 20px;
-    min-height: 20px;
+    min-width: {sz_20};
+    min-height: {sz_20};
     padding: 0;
     background: none;
     border: none;
     color: {text_muted};
-    font-size: 14px;
+    font-size: {fs_14};
 }}
 
 .group-add-btn:hover {{
@@ -320,13 +358,13 @@ list row:selected {{
 }}
 
 .sidebar-action-btn {{
-    margin: 4px 8px;
-    padding: 4px;
-    border-radius: 4px;
+    margin: {pad_4} {pad_8};
+    padding: {pad_4};
+    border-radius: {rad_4};
     border: none;
     color: {text_muted};
     background: none;
-    font-size: 11px;
+    font-size: {fs_11};
 }}
 
 .sidebar-action-btn:hover {{
@@ -335,11 +373,11 @@ list row:selected {{
 }}
 
 .sidebar-section-title {{
-    font-size: 10px;
+    font-size: {fs_10};
     font-weight: 700;
     text-transform: uppercase;
     color: {text_muted};
-    padding: 8px 12px 4px;
+    padding: {pad_8} {pad_12} {pad_4};
     letter-spacing: 1px;
 }}
 
@@ -403,7 +441,7 @@ popover.menu modelbutton {{
 /* Sidebar collapse */
 
 .sidebar-header-row {{
-    padding: 4px 8px 0 0;
+    padding: {pad_4} {pad_8} 0 0;
 }}
 
 .sidebar-collapsed {{
@@ -456,9 +494,25 @@ mod tests {
 
     #[test]
     fn generate_css_contains_scheme_colors() {
-        let css = generate_css(&DRACULA);
+        let css = generate_css(&DRACULA, 1.0);
         assert!(css.contains("#282a36")); // window_bg
         assert!(css.contains("#bd93f9")); // accent
         assert!(css.contains("#ff5555")); // status_error
+    }
+
+    #[test]
+    fn generate_css_scales_sidebar_fonts() {
+        let default_css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
+        assert!(default_css.contains("font-size: 100%;"));
+        assert!(default_css.contains("font-size: 13px;"));
+
+        let zoomed_css = generate_css(&CATPPUCCIN_MOCHA, 1.5);
+        assert!(zoomed_css.contains("font-size: 150%;"));
+        assert!(zoomed_css.contains("font-size: 19.5px;")); // 13 * 1.5
+        assert!(zoomed_css.contains("font-size: 15px;")); // 10 * 1.5
+
+        let shrunk_css = generate_css(&CATPPUCCIN_MOCHA, 0.5);
+        assert!(shrunk_css.contains("font-size: 50%;"));
+        assert!(shrunk_css.contains("font-size: 6.5px;")); // 13 * 0.5
     }
 }

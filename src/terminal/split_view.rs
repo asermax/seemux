@@ -339,6 +339,13 @@ impl SplitView {
         self.panes.borrow().get(pane_id).cloned()
     }
 
+    /// Apply a font scale factor to every terminal pane in this split view.
+    pub fn set_font_scale(&self, scale: f64) {
+        for terminal in self.panes.borrow().values() {
+            terminal.set_font_scale(scale);
+        }
+    }
+
     /// Returns true if any pane has not yet been spawned.
     pub fn needs_spawn(&self) -> bool {
         self.panes.borrow().values().any(|t| t.needs_spawn())

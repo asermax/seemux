@@ -21,6 +21,7 @@ pub struct StatePersistence {
     config: Rc<RefCell<Config>>,
     last_sidebar_width: Cell<i32>,
     last_sidebar_collapsed: Cell<bool>,
+    last_zoom: Cell<f64>,
     sidebar: Rc<Sidebar>,
 }
 
@@ -33,6 +34,7 @@ impl StatePersistence {
     ) -> Rc<Self> {
         let initial_width = sidebar.effective_sidebar_width(&paned);
         let initial_collapsed = sidebar.is_sidebar_collapsed();
+        let initial_zoom = config.borrow().zoom;
 
         let persistence = Rc::new(Self {
             dirty: Cell::new(false),
@@ -42,6 +44,7 @@ impl StatePersistence {
             config,
             last_sidebar_width: Cell::new(initial_width),
             last_sidebar_collapsed: Cell::new(initial_collapsed),
+            last_zoom: Cell::new(initial_zoom),
             sidebar,
         });
 
@@ -108,13 +111,16 @@ impl StatePersistence {
 
         let is_collapsed = self.sidebar.is_sidebar_collapsed();
         let effective_width = self.sidebar.effective_sidebar_width(&self.paned);
+        let current_zoom = self.config.borrow().zoom;
 
         let width_changed = effective_width != self.last_sidebar_width.get();
         let collapsed_changed = is_collapsed != self.last_sidebar_collapsed.get();
+        let zoom_changed = (current_zoom - self.last_zoom.get()).abs() > f64::EPSILON;
 
-        if width_changed || collapsed_changed {
+        if width_changed || collapsed_changed || zoom_changed {
             self.last_sidebar_width.set(effective_width);
             self.last_sidebar_collapsed.set(is_collapsed);
+            self.last_zoom.set(current_zoom);
 
             let mut cfg = self.config.borrow_mut();
             cfg.sidebar_width = effective_width;

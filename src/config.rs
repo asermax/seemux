@@ -20,6 +20,28 @@ fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+pub const DEFAULT_ZOOM: f64 = 1.0;
+pub const MIN_ZOOM: f64 = 0.5;
+pub const MAX_ZOOM: f64 = 3.0;
+pub const ZOOM_STEP: f64 = 0.1;
+
+/// Clamp a zoom factor into `[MIN_ZOOM, MAX_ZOOM]` and round to 2 decimal places
+/// to avoid floating-point drift (e.g. `1.3000000000000003`).
+pub fn clamp_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return DEFAULT_ZOOM;
+    }
+
+    let clamped = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Adjust a zoom factor by `delta_steps` increments of `ZOOM_STEP`.
+pub fn step_zoom(current: f64, delta_steps: i32) -> f64 {
+    let base = if current.is_finite() { current } else { DEFAULT_ZOOM };
+    clamp_zoom(base + f64::from(delta_steps) * ZOOM_STEP)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -44,12 +66,15 @@ pub struct Config {
     pub browser_zoom: f32,
     #[serde(default)]
     pub enable_emoji_sequences: bool,
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
 }
 
 fn default_tray_enabled() -> bool { true }
 fn default_tray_icon() -> String { "seemux".to_string() }
 fn default_claude_aliases() -> Vec<String> { vec!["claude".to_string()] }
 fn default_browser_zoom() -> f32 { 1.5 }
+fn default_zoom() -> f64 { DEFAULT_ZOOM }
 
 impl Default for Config {
     fn default() -> Self {
@@ -69,6 +94,7 @@ impl Default for Config {
             claude_aliases: default_claude_aliases(),
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
+            zoom: default_zoom(),
         }
     }
 }
@@ -84,6 +110,7 @@ impl Config {
                         if !config.claude_aliases.iter().any(|a| a == "claude") {
                             config.claude_aliases.push("claude".to_string());
                         }
+                        config.zoom = clamp_zoom(config.zoom);
 
                         return config;
                     },
@@ -264,6 +291,7 @@ mod tests {
             claude_aliases: vec!["claude".to_string()],
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
+            zoom: 1.3,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -273,6 +301,7 @@ mod tests {
         assert_eq!(parsed.font_size, 14);
         assert_eq!(parsed.scrollback_lines, 5000);
         assert_eq!(parsed.sidebar_width, 250);
+        assert_eq!(parsed.zoom, 1.3);
     }
 
     #[test]
@@ -285,6 +314,32 @@ mod tests {
         assert_eq!(parsed.tray_icon, "seemux");
         assert_eq!(parsed.font_family, "Monospace"); // default
         assert_eq!(parsed.scrollback_lines, 10000); // default
+        assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
+    }
+
+    #[test]
+    fn zoom_clamp_and_step() {
+        assert_eq!(clamp_zoom(1.0), 1.0);
+        assert_eq!(clamp_zoom(0.1), MIN_ZOOM);
+        assert_eq!(clamp_zoom(9.0), MAX_ZOOM);
+        assert_eq!(clamp_zoom(f64::NAN), DEFAULT_ZOOM);
+        assert_eq!(clamp_zoom(f64::INFINITY), DEFAULT_ZOOM);
+
+        // Avoid floating-point drift across repeated increments
+        let mut z = DEFAULT_ZOOM;
+        for _ in 0..3 {
+            z = step_zoom(z, 1);
+        }
+        assert_eq!(z, 1.3);
+
+        for _ in 0..3 {
+            z = step_zoom(z, -1);
+        }
+        assert_eq!(z, 1.0);
+
+        // Clamps at bounds
+        assert_eq!(step_zoom(MIN_ZOOM, -1), MIN_ZOOM);
+        assert_eq!(step_zoom(MAX_ZOOM, 1), MAX_ZOOM);
     }
 
     #[test]

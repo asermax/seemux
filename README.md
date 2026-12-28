@@ -135,6 +135,10 @@ Claude Code ──hooks──> seemux-hook.sh ──Unix socket──> seemux �
 | Shortcut | Action |
 |----------|--------|
 | Ctrl+Shift+N | New window |
+| Ctrl+= / Ctrl++ | Zoom in (terminal & sidebar) |
+| Ctrl+- | Zoom out (terminal & sidebar) |
+| Ctrl+0 | Reset zoom to 100% |
+| Ctrl+Scroll | Zoom in / out (terminal & sidebar) |
 
 ### Context Menu
 
@@ -164,6 +168,7 @@ dropdown_width_percent = 90       # Dropdown window width (% of screen)
 dropdown_height_percent = 50      # Dropdown window height (% of screen)
 dropdown_animation_ms = 200       # Dropdown slide animation duration
 sidebar_collapsed = false         # Start with sidebar collapsed
+zoom = 1.0                        # UI & terminal zoom factor (0.5–3.0)
 ```
 
 ## File Locations

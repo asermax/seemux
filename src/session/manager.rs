@@ -830,6 +830,13 @@ impl SessionManager {
             .and_then(|sv| sv.focused_terminal())
     }
 
+    /// Apply a font scale factor to all terminals across all sessions and panes.
+    pub fn set_font_scale(&self, scale: f64) {
+        for sv in self.split_views.values() {
+            sv.set_font_scale(scale);
+        }
+    }
+
     /// Navigate between split panes in the active session.
     pub fn navigate_pane(&mut self, direction: Direction) {
         let Some(active_id) = self.active_id.clone() else { return };

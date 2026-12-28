@@ -1,16 +1,65 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{ApplicationWindow, EventControllerKey, Overlay, gdk::Key, glib};
+use gtk4::{
+    ApplicationWindow, EventControllerKey, EventControllerScroll, EventControllerScrollFlags,
+    Overlay, gdk::Key, glib,
+};
 
+use crate::app_state::AppState;
 use crate::notifications::NotificationStore;
 use crate::session::manager::SessionManager;
 use crate::sidebar::Sidebar;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+fn match_zoom_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> Option<ZoomAction> {
+    if !ctrl || alt {
+        return None;
+    }
+
+    match key {
+        Key::plus | Key::equal | Key::KP_Add | Key::KP_Equal => Some(ZoomAction::In),
+        Key::minus | Key::KP_Subtract if !shift => Some(ZoomAction::Out),
+        Key::_0 | Key::KP_0 if !shift => Some(ZoomAction::Reset),
+        _ => None,
+    }
+}
+
+/// Accumulate vertical scroll delta `dy` and return discrete zoom steps
+/// (positive = zoom in, negative = zoom out).
+///
+/// Scrolling up in GTK produces negative `dy` (zoom in) and scrolling down
+/// produces positive `dy` (zoom out).
+fn accumulate_scroll_zoom(accumulator: &mut f64, dy: f64) -> i32 {
+    if !dy.is_finite() || dy == 0.0 {
+        return 0;
+    }
+
+    if (*accumulator > 0.0 && dy < 0.0) || (*accumulator < 0.0 && dy > 0.0) {
+        *accumulator = 0.0;
+    }
+
+    *accumulator += dy;
+    let whole = accumulator.trunc();
+    if whole != 0.0 {
+        *accumulator -= whole;
+        -(whole as i32)
+    } else {
+        0
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn setup_keyboard_shortcuts(
     window: &ApplicationWindow,
+    state: &Rc<AppState>,
     manager: &Rc<RefCell<SessionManager>>,
     sidebar: &Rc<Sidebar>,
     notification_store: &Rc<RefCell<NotificationStore>>,
@@ -20,6 +69,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let key_controller = EventControllerKey::new();
     key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
+    let state_for_keys = state.clone();
     let mgr = manager.clone();
     let notif_for_keys = notification_store.clone();
     let sidebar_for_keys = sidebar.clone();
@@ -41,10 +91,12 @@ pub(crate) fn setup_keyboard_shortcuts(
         };
 
         let number_keys = matches!(key, Key::_1 | Key::_2 | Key::_3 | Key::_4 | Key::_5 | Key::_6 | Key::_7 | Key::_8 | Key::_9);
+        let zoom_action = match_zoom_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
         let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::N | Key::H | Key::E | Key::G | Key::O | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
+            || zoom_action.is_some()
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -65,6 +117,15 @@ pub(crate) fn setup_keyboard_shortcuts(
         if let Some(ref handler) = extra_handler
             && let Some(result) = handler(key, ctrl, shift) {
                 return result;
+        }
+
+        if let Some(action) = zoom_action {
+            match action {
+                ZoomAction::In => state_for_keys.adjust_zoom(1),
+                ZoomAction::Out => state_for_keys.adjust_zoom(-1),
+                ZoomAction::Reset => state_for_keys.reset_zoom(),
+            }
+            return glib::Propagation::Stop;
         }
 
         if ctrl && shift && key == Key::C {
@@ -270,4 +331,95 @@ pub(crate) fn setup_keyboard_shortcuts(
     });
 
     window.add_controller(key_controller);
+}
+
+pub(crate) fn setup_zoom_scroll(window: &ApplicationWindow, state: &Rc<AppState>) {
+    let scroll_controller = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    scroll_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+    let acc: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
+
+    let state_for_scroll = state.clone();
+    let acc_for_scroll = acc.clone();
+    scroll_controller.connect_scroll(move |controller, _dx, dy| {
+        let modifiers = controller.current_event_state();
+        let ctrl = modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
+        let alt = modifiers.contains(gtk4::gdk::ModifierType::ALT_MASK);
+
+        if !ctrl || alt {
+            acc_for_scroll.set(0.0);
+            return glib::Propagation::Proceed;
+        }
+
+        let mut current = acc_for_scroll.get();
+        let steps = accumulate_scroll_zoom(&mut current, dy);
+        acc_for_scroll.set(current);
+
+        if steps != 0 {
+            state_for_scroll.adjust_zoom(steps);
+        }
+
+        glib::Propagation::Stop
+    });
+
+    let acc_for_end = acc.clone();
+    scroll_controller.connect_scroll_end(move |_| {
+        acc_for_end.set(0.0);
+    });
+
+    window.add_controller(scroll_controller);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_zoom_shortcut_recognizes_zoom_keys() {
+        assert_eq!(match_zoom_shortcut(Key::equal, true, false, false), Some(ZoomAction::In));
+        assert_eq!(match_zoom_shortcut(Key::plus, true, true, false), Some(ZoomAction::In));
+        assert_eq!(match_zoom_shortcut(Key::plus, true, false, false), Some(ZoomAction::In));
+        assert_eq!(match_zoom_shortcut(Key::KP_Add, true, false, false), Some(ZoomAction::In));
+        assert_eq!(match_zoom_shortcut(Key::KP_Equal, true, false, false), Some(ZoomAction::In));
+
+        assert_eq!(match_zoom_shortcut(Key::minus, true, false, false), Some(ZoomAction::Out));
+        assert_eq!(match_zoom_shortcut(Key::KP_Subtract, true, false, false), Some(ZoomAction::Out));
+        assert_eq!(match_zoom_shortcut(Key::underscore, true, true, false), None);
+        assert_eq!(match_zoom_shortcut(Key::minus, true, true, false), None);
+
+        assert_eq!(match_zoom_shortcut(Key::_0, true, false, false), Some(ZoomAction::Reset));
+        assert_eq!(match_zoom_shortcut(Key::KP_0, true, false, false), Some(ZoomAction::Reset));
+        assert_eq!(match_zoom_shortcut(Key::_0, true, true, false), None);
+
+        // Requires Ctrl without Alt
+        assert_eq!(match_zoom_shortcut(Key::equal, false, false, false), None);
+        assert_eq!(match_zoom_shortcut(Key::equal, true, false, true), None);
+        assert_eq!(match_zoom_shortcut(Key::minus, false, false, false), None);
+        assert_eq!(match_zoom_shortcut(Key::_0, false, false, true), None);
+    }
+
+    #[test]
+    fn accumulate_scroll_zoom_handles_discrete_and_smooth_scroll() {
+        let mut acc = 0.0;
+        assert_eq!(accumulate_scroll_zoom(&mut acc, -1.0), 1);
+        assert_eq!(acc, 0.0);
+        assert_eq!(accumulate_scroll_zoom(&mut acc, 1.0), -1);
+        assert_eq!(acc, 0.0);
+
+        // Smooth touchpad scroll up accumulates until threshold 1.0
+        assert_eq!(accumulate_scroll_zoom(&mut acc, -0.4), 0);
+        assert_eq!(accumulate_scroll_zoom(&mut acc, -0.4), 0);
+        assert_eq!(accumulate_scroll_zoom(&mut acc, -0.4), 1);
+        assert!((acc - (-0.2)).abs() < 1e-9);
+
+        // Reversing direction clears residual momentum
+        assert_eq!(accumulate_scroll_zoom(&mut acc, 0.5), 0);
+        assert!((acc - 0.5).abs() < 1e-9);
+        assert_eq!(accumulate_scroll_zoom(&mut acc, 0.5), -1);
+        assert_eq!(acc, 0.0);
+
+        // Non-finite values are ignored
+        assert_eq!(accumulate_scroll_zoom(&mut acc, f64::NAN), 0);
+        assert_eq!(accumulate_scroll_zoom(&mut acc, 0.0), 0);
+    }
 }

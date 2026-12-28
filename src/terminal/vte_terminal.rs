@@ -79,6 +79,7 @@ impl VteTerminal {
 
         let font = pango::FontDescription::from_string(&config.font_description());
         terminal.set_font(Some(&font));
+        terminal.set_font_scale(config.zoom);
 
         // DEC Private Mode 2027: opt into VTE's emoji-sequence handling so
         // clusters like 🇨🇱 render as a single glyph instead of overlapping
@@ -172,6 +173,10 @@ impl VteTerminal {
 
     pub fn grab_focus(&self) {
         self.terminal.grab_focus();
+    }
+
+    pub fn set_font_scale(&self, scale: f64) {
+        self.terminal.set_font_scale(scale);
     }
 
     pub fn feed_child(&self, data: &[u8]) {
