@@ -730,6 +730,30 @@ impl SessionManager {
         }
     }
 
+    /// Set or clear a user-defined custom title for a session.
+    /// When `Some`, it overrides automatic terminal/AI/CWD title updates until cleared (`None`).
+    pub fn rename_session(&mut self, session_id: &str, custom_title: Option<String>) {
+        let normalized = custom_title.and_then(|t| crate::session::normalize_custom_title(&t));
+
+        if let Some(session) = self.find_session_mut(session_id) {
+            session.custom_title = normalized.clone();
+            self.sidebar.set_custom_title(session_id, normalized.as_deref());
+            self.notify_state_changed();
+        }
+    }
+
+    /// Return the title to prefill when renaming a session: custom title if set,
+    /// otherwise the current displayed tab title.
+    pub fn session_display_title(&self, session_id: &str) -> Option<String> {
+        let session = self.find_session(session_id)?;
+        if let Some(ref custom) = session.custom_title {
+            return Some(custom.clone());
+        }
+        self.sidebar
+            .tab_title(session_id)
+            .or_else(|| Some(session.title.clone()))
+    }
+
     pub fn set_agent_pid(&mut self, session_id: &str, pid: Option<u32>) {
         if let Some(session) = self.find_session_mut(session_id) {
             session.agent_pid = pid;
@@ -1404,6 +1428,7 @@ impl SessionManager {
 
                 Some(SavedSession {
                     title: s.title.clone(),
+                    custom_title: s.custom_title.clone(),
                     split_tree,
                     group_id: s.group_id.clone(),
                     session_type: Some(s.session_type),
@@ -1424,6 +1449,7 @@ impl SessionManager {
     pub fn restore_session_with_splits(
         &mut self,
         title: &str,
+        custom_title: Option<&str>,
         group_id: &str,
         split_tree: &crate::config::SavedSplitNode,
         session_type: Option<crate::session::SessionType>,
@@ -1432,6 +1458,7 @@ impl SessionManager {
         agent_provider: Option<&str>,
     ) -> String {
         let mut session = crate::session::Session::new(title.to_string());
+        session.custom_title = custom_title.and_then(crate::session::normalize_custom_title);
         session.group_id = group_id.to_string();
         if let Some(st) = session_type {
             session.session_type = st;
@@ -1481,7 +1508,12 @@ impl SessionManager {
             }
         }
 
+        let restored_custom_title = session.custom_title.clone();
         self.register_session(session, split_view, None);
+
+        if let Some(ref custom) = restored_custom_title {
+            self.sidebar.set_custom_title(&id, Some(custom));
+        }
 
         // Spawn browser panes (shells are spawned by spawn_restored_panes)
         if !browser_pane_list.is_empty() && carbonyl_available() {

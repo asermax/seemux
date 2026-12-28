@@ -150,6 +150,8 @@ impl Default for SavedSplitNode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedSession {
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
     pub split_tree: SavedSplitNode,
     #[serde(default)]
     pub group_id: String,
@@ -293,6 +295,7 @@ mod tests {
             sessions: vec![
                 SavedSession {
                     title: "Tab 1".to_string(),
+                    custom_title: Some("Auth work".to_string()),
                     split_tree: SavedSplitNode::Leaf { cwd: Some("/home/user".to_string()), url: None, page_title: None },
                     group_id: "default".to_string(),
                     session_type: None,
@@ -302,6 +305,7 @@ mod tests {
                 },
                 SavedSession {
                     title: "Tab 2".to_string(),
+                    custom_title: None,
                     split_tree: SavedSplitNode::Split {
                         orientation: "horizontal".to_string(),
                         first: Box::new(SavedSplitNode::Leaf { cwd: Some("/tmp".to_string()), url: None, page_title: None }),
@@ -325,6 +329,8 @@ mod tests {
 
         assert_eq!(parsed.sessions.len(), 2);
         assert_eq!(parsed.sessions[0].title, "Tab 1");
+        assert_eq!(parsed.sessions[0].custom_title.as_deref(), Some("Auth work"));
+        assert_eq!(parsed.sessions[1].custom_title, None);
         assert!(matches!(parsed.sessions[0].split_tree, SavedSplitNode::Leaf { .. }));
         assert!(matches!(parsed.sessions[1].split_tree, SavedSplitNode::Split { .. }));
         assert_eq!(parsed.sessions[0].agent_provider, Some("claude".to_string()));
@@ -432,5 +438,15 @@ mod tests {
         assert!(serialized.contains("\"agent_provider\":\"claude\""));
         assert!(!serialized.contains("claude_session_id"));
         assert!(!serialized.contains("claude_binary"));
+    }
+
+    #[test]
+    fn saved_session_custom_title_omits_none_and_supports_legacy_json() {
+        let legacy_json = r#"{"sessions":[{"title":"Tab","split_tree":{"Leaf":{"cwd":null}},"group_id":"default"}],"groups":[]}"#;
+        let parsed: SessionState = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.sessions[0].custom_title, None);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("custom_title"));
     }
 }

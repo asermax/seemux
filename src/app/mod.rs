@@ -624,6 +624,7 @@ fn restore_sessions(
             let group = if saved.group_id.is_empty() { crate::session::DEFAULT_GROUP } else { &saved.group_id };
             let id = manager.borrow_mut().restore_session_with_splits(
                 &saved.title,
+                saved.custom_title.as_deref(),
                 group,
                 &saved.split_tree,
                 saved.session_type,

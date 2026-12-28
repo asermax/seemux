@@ -27,6 +27,9 @@ pub struct TabRow {
     index_label: Label,
     close_btn: Button,
     pr_url: Rc<RefCell<Option<String>>>,
+    custom_title: RefCell<Option<String>>,
+    auto_title: RefCell<String>,
+    auto_tooltip: RefCell<String>,
     peeking: Cell<bool>,
     status: Cell<SessionStatus>,
     badge_count: Cell<u32>,
@@ -190,6 +193,9 @@ impl TabRow {
             index_label,
             close_btn,
             pr_url,
+            custom_title: RefCell::new(None),
+            auto_title: RefCell::new(title.to_string()),
+            auto_tooltip: RefCell::new(title.to_string()),
             peeking: Cell::new(false),
             status: Cell::new(SessionStatus::Idle),
             badge_count: Cell::new(0),
@@ -220,10 +226,42 @@ impl TabRow {
         self.container.has_css_class("active")
     }
 
+    fn apply_displayed_title(&self) {
+        if let Some(ref custom) = *self.custom_title.borrow() {
+            self.title_label.set_text(custom);
+            let auto_tip = self.auto_tooltip.borrow();
+            let tooltip = if !auto_tip.is_empty() && auto_tip.as_str() != custom.as_str() {
+                format!("{custom}\n{auto_tip}")
+            } else {
+                custom.clone()
+            };
+            self.title_label.set_tooltip_text(Some(&tooltip));
+        } else {
+            let auto = self.auto_title.borrow();
+            let tip = self.auto_tooltip.borrow();
+            self.title_label.set_text(&auto);
+            self.title_label.set_tooltip_text(Some(&tip));
+        }
+    }
+
+    pub fn set_custom_title(&self, title: Option<&str>) {
+        *self.custom_title.borrow_mut() = title.map(str::to_string);
+        self.apply_displayed_title();
+    }
+
+    pub fn current_title(&self) -> String {
+        if let Some(ref custom) = *self.custom_title.borrow() {
+            custom.clone()
+        } else {
+            self.auto_title.borrow().clone()
+        }
+    }
+
     pub fn set_title(&self, title: &str) {
-        self.title_label.set_text(title);
-        self.title_label.set_tooltip_text(Some(title));
+        *self.auto_title.borrow_mut() = title.to_string();
+        *self.auto_tooltip.borrow_mut() = title.to_string();
         self.folder_icon.set_visible(false);
+        self.apply_displayed_title();
     }
 
     pub fn set_subtitle(&self, text: &str) {
@@ -233,10 +271,11 @@ impl TabRow {
     }
 
     pub fn update_cwd(&self, folder_name: &str, display_path: &str) {
-        self.title_label.set_text(folder_name);
-        self.title_label.set_tooltip_text(Some(display_path));
+        *self.auto_title.borrow_mut() = folder_name.to_string();
+        *self.auto_tooltip.borrow_mut() = display_path.to_string();
         self.folder_icon.set_text("\u{f07b}");
         self.folder_icon.set_visible(true);
+        self.apply_displayed_title();
 
         self.subtitle_label.set_text(display_path);
         self.subtitle_label.set_tooltip_text(Some(display_path));
@@ -244,10 +283,11 @@ impl TabRow {
     }
 
     pub fn set_browser_display(&self, title: &str, url: &str) {
+        *self.auto_title.borrow_mut() = title.to_string();
+        *self.auto_tooltip.borrow_mut() = title.to_string();
         self.folder_icon.set_text("\u{f0ac}");
         self.folder_icon.set_visible(true);
-        self.title_label.set_text(title);
-        self.title_label.set_tooltip_text(Some(title));
+        self.apply_displayed_title();
         self.subtitle_label.set_text(url);
         self.subtitle_label.set_tooltip_text(Some(url));
         self.subtitle_label.set_visible(true);
@@ -481,9 +521,10 @@ impl TabRow {
         self.close_btn.add_controller(gesture);
     }
 
-    /// Set up right-click context menu with Close, Close Others.
+    /// Set up right-click context menu with Rename Tab, Close, Close Others.
     pub fn setup_context_menu(&self, session_id: &str) {
         let menu = gio::Menu::new();
+        menu.append(Some("Rename Tab"), Some(&format!("win.tab-rename('{session_id}')")));
         menu.append(Some("Close"), Some(&format!("win.tab-close('{session_id}')")));
         menu.append(Some("Close Others"), Some(&format!("win.tab-close-others('{session_id}')")));
 

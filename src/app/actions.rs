@@ -36,6 +36,38 @@ pub(crate) fn register_tab_actions(
     sidebar: &Rc<Sidebar>,
     persistence: &Rc<StatePersistence>,
 ) {
+    // tab-rename
+    let sidebar_tab_rename = sidebar.clone();
+    let mgr_tab_rename = manager.clone();
+    let action = gio::SimpleAction::new("tab-rename", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(session_id) = param.and_then(|v| v.get::<String>()) else { return };
+        let Some(current_title) = mgr_tab_rename.borrow().session_display_title(&session_id) else {
+            return;
+        };
+
+        let Some(overlay) = sidebar_tab_rename
+            .container
+            .ancestor(Overlay::static_type())
+            .and_downcast::<Overlay>()
+        else {
+            return;
+        };
+
+        let mgr = mgr_tab_rename.clone();
+        let sid = session_id.clone();
+
+        super::dialogs::show_rename_tab_overlay(
+            &overlay,
+            &mgr_tab_rename,
+            &current_title,
+            move |new_name| {
+                mgr.borrow_mut().rename_session(&sid, Some(new_name));
+            },
+        );
+    });
+    window.add_action(&action);
+
     // tab-close
     let mgr = manager.clone();
     let action = gio::SimpleAction::new("tab-close", Some(&String::static_variant_type()));

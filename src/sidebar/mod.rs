@@ -778,6 +778,16 @@ impl Sidebar {
         }
     }
 
+    pub fn set_custom_title(&self, session_id: &str, title: Option<&str>) {
+        if let Some((row, _)) = self.rows.borrow().get(session_id) {
+            row.set_custom_title(title);
+        }
+    }
+
+    pub fn tab_title(&self, session_id: &str) -> Option<String> {
+        self.rows.borrow().get(session_id).map(|(row, _)| row.current_title())
+    }
+
     pub fn update_subtitle(&self, session_id: &str, text: &str) {
         if let Some((row, _)) = self.rows.borrow().get(session_id) {
             row.set_subtitle(text);

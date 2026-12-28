@@ -79,6 +79,7 @@ Claude Code ──hooks──> seemux-hook.sh ──Unix socket──> seemux �
 |----------|--------|
 | Ctrl+Shift+T | New tab (inherits active terminal's CWD) |
 | Ctrl+Shift+W | Close pane (or tab if single pane) |
+| F2 / Ctrl+Shift+R | Rename active tab (leave empty to reset to automatic name) |
 | Ctrl+Tab / Ctrl+Page Down | Next tab |
 | Ctrl+Shift+Tab / Ctrl+Page Up | Previous tab |
 | Alt+Page Down | Next tab |
@@ -142,7 +143,7 @@ Right-click on the terminal area for: Copy, Paste, Split Horizontal, Split Verti
 - **file:// links (text files)**: Open in Editor (neovim), Open with external App
 - **Other URLs**: Open URL
 
-Right-click on a tab for: Close, Close Others.
+Right-click on a tab for: Rename Tab, Close, Close Others.
 
 Right-click on a group header for: Rename Group, Delete Group.
 

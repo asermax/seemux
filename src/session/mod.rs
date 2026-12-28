@@ -4,6 +4,18 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GROUP: &str = "default";
 
+/// Normalize a user-supplied custom session title.
+/// Trims leading/trailing whitespace and returns `None` when empty (which resets
+/// the tab back to its automatic terminal/AI/folder title).
+pub fn normalize_custom_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SessionType {
     #[default]
@@ -15,6 +27,10 @@ pub enum SessionType {
 pub struct Session {
     pub id: String,
     pub title: String,
+    /// User-defined title override that takes precedence over automatic
+    /// terminal/AI/CWD title updates until cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
     pub status: SessionStatus,
     #[serde(default)]
     pub session_type: SessionType,
@@ -78,6 +94,7 @@ impl Session {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             title,
+            custom_title: None,
             status: SessionStatus::Idle,
             session_type: SessionType::Shell,
             agent_provider: None,
@@ -114,6 +131,7 @@ mod tests {
         let session = Session::new("Test Tab".to_string());
 
         assert_eq!(session.title, "Test Tab");
+        assert_eq!(session.custom_title, None);
         assert_eq!(session.status, SessionStatus::Idle);
         assert_eq!(session.session_type, SessionType::Shell);
         assert_eq!(session.agent_provider, None);
@@ -159,5 +177,13 @@ mod tests {
         assert_eq!(SessionStatus::Completed.css_class(), "status-pill--completed");
         assert_eq!(SessionStatus::Error.css_class(), "status-pill--error");
         assert_eq!(SessionStatus::Exited.css_class(), "status-pill--idle");
+    }
+
+    #[test]
+    fn normalize_custom_title_trims_and_resets_empty() {
+        assert_eq!(normalize_custom_title("  Auth refactor  "), Some("Auth refactor".to_string()));
+        assert_eq!(normalize_custom_title("API"), Some("API".to_string()));
+        assert_eq!(normalize_custom_title(""), None);
+        assert_eq!(normalize_custom_title("   \t\n  "), None);
     }
 }
