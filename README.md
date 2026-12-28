@@ -115,12 +115,14 @@ Claude Code ──hooks──> seemux-hook.sh ──Unix socket──> seemux �
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+H | Split horizontal |
-| Ctrl+Shift+E | Split vertical |
-| Alt+h | Focus pane left |
-| Alt+j | Focus pane down |
-| Alt+k | Focus pane up |
-| Alt+l | Focus pane right |
+| Ctrl+Shift+H | Split horizontal (new pane inside tab) |
+| Ctrl+Shift+E | Split vertical (new pane inside tab) |
+| Ctrl+Click (sidebar tab) | Open session side-by-side in split screen |
+| Ctrl+Shift+X | Close focused multi-session split slot (keeps session open) |
+| Alt+h | Focus pane / split session left |
+| Alt+j | Focus pane / split session down |
+| Alt+k | Focus pane / split session up |
+| Alt+l | Focus pane / split session right |
 
 ### Terminal
 
@@ -142,7 +144,7 @@ Right-click on the terminal area for: Copy, Paste, Split Horizontal, Split Verti
 - **file:// links (text files)**: Open in Editor (neovim), Open with external App
 - **Other URLs**: Open URL
 
-Right-click on a tab for: Close, Close Others.
+Right-click on a tab for: Open in Split (Right), Open in Split (Down), Close, Close Others.
 
 Right-click on a group header for: Rename Group, Delete Group.
 

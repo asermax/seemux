@@ -778,6 +778,19 @@ impl Sidebar {
         }
     }
 
+    pub fn tab_title(&self, session_id: &str) -> Option<String> {
+        self.rows.borrow().get(session_id).map(|(row, _)| row.current_title())
+    }
+
+    /// Highlight tabs that are currently displayed in a multi-session split view.
+    pub fn set_split_visible(&self, visible_session_ids: &[String]) {
+        let rows = self.rows.borrow();
+        for (id, (row, _)) in rows.iter() {
+            let is_visible = visible_session_ids.iter().any(|vid| vid == id);
+            row.set_split_visible(is_visible);
+        }
+    }
+
     pub fn update_subtitle(&self, session_id: &str, text: &str) {
         if let Some((row, _)) = self.rows.borrow().get(session_id) {
             row.set_subtitle(text);
@@ -865,7 +878,7 @@ impl Sidebar {
         }
     }
 
-    pub fn wire_tab_click<F: Fn(String) + Clone + 'static>(&self, session_id: &str, f: F) {
+    pub fn wire_tab_click<F: Fn(String, bool) + Clone + 'static>(&self, session_id: &str, f: F) {
         if let Some((row, _)) = self.rows.borrow().get(session_id) {
             let id = session_id.to_string();
             let gesture = gtk4::GestureClick::new();
@@ -873,8 +886,11 @@ impl Sidebar {
             let f = f.clone();
             gesture.connect_released(move |gesture, n_press, _, _| {
                 if n_press == 1 {
+                    let ctrl = gesture
+                        .current_event_state()
+                        .contains(gdk::ModifierType::CONTROL_MASK);
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    f(id.clone());
+                    f(id.clone(), ctrl);
                 }
             });
             row.widget().add_controller(gesture);

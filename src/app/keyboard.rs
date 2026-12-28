@@ -43,7 +43,7 @@ pub(crate) fn setup_keyboard_shortcuts(
         let number_keys = matches!(key, Key::_1 | Key::_2 | Key::_3 | Key::_4 | Key::_5 | Key::_6 | Key::_7 | Key::_8 | Key::_9);
 
         #[allow(clippy::nonminimal_bool)]
-        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::N | Key::H | Key::E | Key::G | Key::O | Key::Page_Up | Key::Page_Down))
+        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::O | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
@@ -164,6 +164,11 @@ pub(crate) fn setup_keyboard_shortcuts(
                 mgr.borrow_mut().navigate_pane(dir);
                 return glib::Propagation::Stop;
             }
+        }
+
+        if ctrl && shift && key == Key::X {
+            mgr.borrow_mut().close_focused_split_slot();
+            return glib::Propagation::Stop;
         }
 
         if ctrl && shift && key == Key::W {

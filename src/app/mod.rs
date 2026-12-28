@@ -582,11 +582,15 @@ pub(crate) fn wire_tab_lifecycle(
     _notification_store: &Rc<RefCell<NotificationStore>>,
     session_id: &str,
 ) {
-    // Click to select + auto-read notifications
+    // Click to select (or Ctrl+Click to open side-by-side in split screen)
     let mgr = manager.clone();
-    sidebar.wire_tab_click(session_id, move |id| {
+    sidebar.wire_tab_click(session_id, move |id, ctrl| {
         if let Ok(mut m) = mgr.try_borrow_mut() {
-            m.switch_to(&id);
+            if ctrl {
+                m.open_in_split(&id, crate::session::split_layout::SplitOrientation::Horizontal);
+            } else {
+                m.switch_to(&id);
+            }
         }
     });
 

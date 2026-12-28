@@ -1,19 +1,24 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::Stack;
+use gtk4::{Button, GestureClick, Label, Orientation, Paned, Stack, Widget};
 
 use crate::config::{Config, SavedSession, SessionState};
 use crate::notifications::{Notification, NotificationStore};
+use crate::session::split_layout::{
+    SelectOutcome, SessionSplitLayout, SplitOrientation, SplitOutcome, ViewportNode,
+};
 use crate::session::{Session, SessionStatus};
 use crate::sidebar::Sidebar;
 use crate::terminal::{Direction, VteTerminal, SplitView};
+
+const MULTI_SPLIT_PAGE: &str = "__multi_session_split__";
 
 enum SpawnAction<'a> {
     Shell,
@@ -208,6 +213,14 @@ pub struct SessionManager {
     socket_path: PathBuf,
     /// Per-session bell debounce — tracks last bell timestamp (unix seconds)
     bell_timestamps: Rc<RefCell<HashMap<String, i64>>>,
+    /// Multi-session split screen layout (tracks visible session slots + focused slot)
+    split_layout: SessionSplitLayout,
+    /// Active slot wrapper boxes while in multi-session split mode (`session_id -> slot box`)
+    slot_containers: HashMap<String, gtk4::Box>,
+    /// Active slot header title labels while in multi-session split mode (`session_id -> label`)
+    slot_title_labels: Rc<RefCell<HashMap<String, Label>>>,
+    /// Weak self-handle used by split slot header buttons/clicks
+    self_weak: Weak<RefCell<SessionManager>>,
 }
 
 impl SessionManager {
@@ -218,9 +231,7 @@ impl SessionManager {
         config: Rc<RefCell<Config>>,
         notification_store: Rc<RefCell<NotificationStore>>,
     ) -> Rc<RefCell<Self>> {
-        
-
-        Rc::new(RefCell::new(Self {
+        let mgr = Rc::new(RefCell::new(Self {
             sessions: Vec::new(),
             split_views: HashMap::new(),
             active_id: None,
@@ -236,7 +247,14 @@ impl SessionManager {
             on_browser_error: None,
             socket_path,
             bell_timestamps: Rc::new(RefCell::new(HashMap::new())),
-        }))
+            split_layout: SessionSplitLayout::new(),
+            slot_containers: HashMap::new(),
+            slot_title_labels: Rc::new(RefCell::new(HashMap::new())),
+            self_weak: Weak::new(),
+        }));
+
+        mgr.borrow_mut().self_weak = Rc::downgrade(&mgr);
+        mgr
     }
 
     pub fn set_on_empty<F: Fn() + 'static>(&mut self, f: F) {
@@ -323,6 +341,7 @@ impl SessionManager {
         let pid = pane_id.to_string();
         let sid = session_id.to_string();
         let sidebar = self.sidebar.clone();
+        let slot_titles = self.slot_title_labels.clone();
         let browser_panes = self.browser_panes.clone();
         let on_state_changed = self.on_state_changed.clone();
 
@@ -402,6 +421,9 @@ impl SessionManager {
                 if url_changed || title_changed {
                     let display_title = result.title.as_deref().unwrap_or(&result.url);
                     sidebar.update_browser_display(&sid, display_title, &result.url);
+                    if let Some(label) = slot_titles.borrow().get(&sid) {
+                        label.set_text(display_title);
+                    }
 
                     if let Some(ref callback) = on_state_changed {
                         callback();
@@ -549,6 +571,7 @@ impl SessionManager {
 
         // Window title changes (shows running command name)
         let sidebar = self.sidebar.clone();
+        let slot_titles = self.slot_title_labels.clone();
         let sid = session_id.to_string();
         let last_git_cmd = last_was_git_cmd.clone();
         let pending = pending_redetect.clone();
@@ -561,7 +584,11 @@ impl SessionManager {
             if is_shell_title(&title) {
                 // Shell regained control — reset title to folder name
                 if let Some(cwd) = cwd_uri.and_then(|uri| path_from_file_uri(&uri)) {
-                    sidebar.update_cwd(&sid, folder_name(&cwd), &display_path(&cwd));
+                    let folder = folder_name(&cwd);
+                    sidebar.update_cwd(&sid, folder, &display_path(&cwd));
+                    if let Some(label) = slot_titles.borrow().get(&sid) {
+                        label.set_text(&sidebar.tab_title(&sid).unwrap_or_else(|| folder.to_string()));
+                    }
 
                     // If the previous title was a git/gh command, re-detect branch + PR
                     if was_git_command {
@@ -586,11 +613,15 @@ impl SessionManager {
                 }
             } else {
                 sidebar.update_title(&sid, &title);
+                if let Some(label) = slot_titles.borrow().get(&sid) {
+                    label.set_text(&sidebar.tab_title(&sid).unwrap_or_else(|| title.clone()));
+                }
             }
         });
 
         // CWD changes (updates folder name, subtitle path, git branch, and PR)
         let sidebar = self.sidebar.clone();
+        let slot_titles_cwd = self.slot_title_labels.clone();
         let sid = session_id.to_string();
         let pid = pane_id.to_string();
         let last_cwd: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -620,7 +651,11 @@ impl SessionManager {
             drop(cwds_ref);
 
             // Update tab title (folder name) and subtitle (full display path)
-            sidebar.update_cwd(&sid, folder_name(&cwd), &display_path(&cwd));
+            let folder = folder_name(&cwd);
+            sidebar.update_cwd(&sid, folder, &display_path(&cwd));
+            if let Some(label) = slot_titles_cwd.borrow().get(&sid) {
+                label.set_text(&sidebar.tab_title(&sid).unwrap_or_else(|| folder.to_string()));
+            }
 
             // Cancel any pending git-command re-detection since CWD change supersedes it
             if let Some(source_id) = pending_redetect.take() {
@@ -637,6 +672,14 @@ impl SessionManager {
         // Capture group context before removing from sidebar
         let group_siblings = self.sidebar.group_id_for_session(session_id)
             .map(|gid| self.sidebar.ordered_session_ids_in_group(&gid));
+
+        let was_visible = self.split_layout.contains_session(session_id);
+        let was_split = self.split_layout.is_split();
+
+        // Detach surviving sessions' widgets from the multi-split container before removal
+        if was_visible && was_split {
+            self.clear_split_page();
+        }
 
         // Clean up pane CWDs and browser state before removing the split view
         if let Some(sv) = self.split_views.get(session_id) {
@@ -656,6 +699,7 @@ impl SessionManager {
         self.bell_timestamps.borrow_mut().remove(session_id);
 
         if let Some(child) = self.stack.child_by_name(session_id) {
+            SplitView::clear_paned_children(&child);
             self.stack.remove(&child);
         }
 
@@ -668,13 +712,21 @@ impl SessionManager {
         self.notify_state_changed();
 
         if self.sessions.is_empty() {
+            self.split_layout.remove_session(session_id, None);
+            self.active_id = None;
             if let Some(ref on_empty) = self.on_empty {
                 on_empty();
             }
-        } else if self.active_id.as_deref() == Some(session_id)
-            && let Some(next_id) = self.find_focus_after_close(session_id, group_siblings) {
-                self.switch_to(&next_id);
+        } else if was_visible {
+            if was_split {
+                self.split_layout.remove_session(session_id, None);
+                self.sync_viewport(true);
+            } else {
+                let next_id = self.find_focus_after_close(session_id, group_siblings);
+                self.split_layout.remove_session(session_id, next_id.as_deref());
+                self.sync_viewport(true);
             }
+        }
     }
 
     /// Find the best tab to focus after closing a session.
@@ -801,19 +853,289 @@ impl SessionManager {
         }
     }
 
+    /// Detach all widgets from the multi-session split page without dropping live terminals.
+    fn clear_split_page(&mut self) {
+        if let Some(old_page) = self.stack.child_by_name(MULTI_SPLIT_PAGE) {
+            self.stack.grab_focus();
+            SplitView::clear_paned_children(&old_page);
+
+            for (_sid, slot_box) in self.slot_containers.drain() {
+                while let Some(child) = slot_box.first_child() {
+                    SplitView::clear_paned_children(&child);
+                    slot_box.remove(&child);
+                }
+            }
+
+            self.stack.remove(&old_page);
+        } else {
+            self.slot_containers.clear();
+        }
+
+        self.slot_title_labels.borrow_mut().clear();
+    }
+
+    fn build_split_node_widget(
+        &mut self,
+        node: &ViewportNode,
+        focused_slot: Option<&str>,
+    ) -> Option<Widget> {
+        match node {
+            ViewportNode::Slot { slot_id, session_id } => {
+                let body = self.split_views.get(session_id)?.build_widget();
+                body.set_hexpand(true);
+                body.set_vexpand(true);
+
+                let slot_box = gtk4::Box::new(Orientation::Vertical, 0);
+                slot_box.add_css_class("session-slot");
+                if focused_slot == Some(slot_id.as_str()) {
+                    slot_box.add_css_class("session-slot--focused");
+                }
+
+                let header = gtk4::Box::new(Orientation::Horizontal, 6);
+                header.add_css_class("session-slot-header");
+
+                let title_text = self
+                    .sidebar
+                    .tab_title(session_id)
+                    .or_else(|| self.find_session(session_id).map(|s| s.title.clone()))
+                    .unwrap_or_default();
+
+                let title_label = Label::new(Some(&title_text));
+                title_label.add_css_class("session-slot-title");
+                title_label.set_xalign(0.0);
+                title_label.set_hexpand(true);
+                title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                // Clicking the header focuses this split session
+                let mgr_focus = self.self_weak.clone();
+                let sid_focus = session_id.clone();
+                let header_click = GestureClick::new();
+                header_click.set_button(1);
+                header_click.connect_released(move |gesture, _, _, _| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    if let Some(mgr) = mgr_focus.upgrade()
+                        && let Ok(mut m) = mgr.try_borrow_mut()
+                    {
+                        m.focus_visible_session(&sid_focus, true);
+                    }
+                });
+                header.add_controller(header_click);
+
+                let close_btn = Button::with_label("\u{00d7}");
+                close_btn.add_css_class("session-slot-close-btn");
+                close_btn.set_tooltip_text(Some("Close split view (keeps session open)"));
+
+                // Defer teardown to idle so the button's own click sequence finishes first
+                let mgr_close = self.self_weak.clone();
+                let slot_id_close = slot_id.clone();
+                let close_click = GestureClick::new();
+                close_click.set_button(1);
+                close_click.connect_pressed(move |gesture, _, _, _| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                });
+                close_click.connect_released(move |_, _, _, _| {
+                    let mgr = mgr_close.clone();
+                    let slot = slot_id_close.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(mgr) = mgr.upgrade()
+                            && let Ok(mut m) = mgr.try_borrow_mut()
+                        {
+                            m.close_split_slot(&slot);
+                        }
+                    });
+                });
+                close_btn.add_controller(close_click);
+
+                header.append(&title_label);
+                header.append(&close_btn);
+
+                slot_box.append(&header);
+                slot_box.append(&body);
+
+                self.slot_containers.insert(session_id.clone(), slot_box.clone());
+                self.slot_title_labels
+                    .borrow_mut()
+                    .insert(session_id.clone(), title_label);
+
+                Some(slot_box.upcast())
+            }
+            ViewportNode::Split { orientation, first, second } => {
+                let first_w = self.build_split_node_widget(first, focused_slot)?;
+                let second_w = self.build_split_node_widget(second, focused_slot)?;
+
+                let gtk_orient = match orientation {
+                    SplitOrientation::Horizontal => Orientation::Horizontal,
+                    SplitOrientation::Vertical => Orientation::Vertical,
+                };
+
+                let paned = Paned::new(gtk_orient);
+                paned.set_start_child(Some(&first_w));
+                paned.set_end_child(Some(&second_w));
+                paned.set_shrink_start_child(false);
+                paned.set_shrink_end_child(false);
+                paned.set_resize_start_child(true);
+                paned.set_resize_end_child(true);
+                Some(paned.upcast())
+            }
+        }
+    }
+
+    /// Reconcile the GTK Stack and sidebar indicators with `self.split_layout`.
+    fn sync_viewport(&mut self, grab_focus: bool) {
+        let visible_ids = self.split_layout.visible_session_ids();
+        let focused_sid = self.split_layout.focused_session_id().map(String::from);
+        self.active_id = focused_sid.clone();
+
+        if self.split_layout.is_split() {
+            for sid in &visible_ids {
+                self.spawn_restored_panes(sid);
+            }
+
+            self.clear_split_page();
+
+            for sid in &visible_ids {
+                if let Some(old) = self.stack.child_by_name(sid) {
+                    SplitView::clear_paned_children(&old);
+                    self.stack.remove(&old);
+                }
+            }
+
+            let root = self.split_layout.root().cloned();
+            let focused_slot = self.split_layout.focused_slot_id().map(String::from);
+
+            if let Some(root_node) = root
+                && let Some(widget) = self.build_split_node_widget(&root_node, focused_slot.as_deref())
+            {
+                self.stack.add_named(&widget, Some(MULTI_SPLIT_PAGE));
+                self.stack.set_visible_child_name(MULTI_SPLIT_PAGE);
+            }
+
+            self.sidebar.set_split_visible(&visible_ids);
+
+            if let Some(ref sid) = focused_sid {
+                self.sidebar.set_active(sid);
+                self.notification_store.borrow_mut().mark_read(sid);
+
+                if grab_focus
+                    && let Some(sv) = self.split_views.get(sid)
+                    && let Some(vt) = sv.focused_terminal()
+                {
+                    glib::idle_add_local_once(move || {
+                        vt.grab_focus();
+                    });
+                }
+            }
+        } else {
+            self.clear_split_page();
+            self.sidebar.set_split_visible(&[]);
+
+            if let Some(ref sid) = focused_sid {
+                self.spawn_restored_panes(sid);
+
+                if self.stack.child_by_name(sid).is_none()
+                    && let Some(sv) = self.split_views.get(sid)
+                {
+                    sv.rebuild_in_stack(&self.stack, sid);
+                }
+
+                self.stack.set_visible_child_name(sid);
+                self.sidebar.set_active(sid);
+                self.notification_store.borrow_mut().mark_read(sid);
+
+                if grab_focus
+                    && let Some(sv) = self.split_views.get(sid)
+                    && let Some(vt) = sv.focused_terminal()
+                {
+                    vt.grab_focus();
+                }
+            }
+        }
+    }
+
+    /// Move focus to a session that is already visible in the multi-session split layout
+    /// without tearing down or rebuilding GTK widgets.
+    fn focus_visible_session(&mut self, session_id: &str, grab_focus: bool) {
+        self.split_layout.focus_session(session_id);
+        self.active_id = Some(session_id.to_string());
+
+        for (sid, slot_box) in &self.slot_containers {
+            if sid == session_id {
+                slot_box.add_css_class("session-slot--focused");
+            } else {
+                slot_box.remove_css_class("session-slot--focused");
+            }
+        }
+
+        self.sidebar.set_active(session_id);
+        self.notification_store.borrow_mut().mark_read(session_id);
+
+        if grab_focus
+            && let Some(sv) = self.split_views.get(session_id)
+            && let Some(vt) = sv.focused_terminal()
+        {
+            vt.grab_focus();
+        }
+    }
+
+    /// Rebuild a single session's GTK widgets — either inside the multi-session split
+    /// viewport (when visible in split mode) or directly in `self.stack`.
+    fn rebuild_session_view(&mut self, session_id: &str) {
+        if self.split_layout.is_split() && self.split_layout.contains_session(session_id) {
+            self.sync_viewport(true);
+        } else if let Some(sv) = self.split_views.get(session_id) {
+            sv.rebuild_in_stack(&self.stack, session_id);
+        }
+    }
+
     pub fn switch_to(&mut self, session_id: &str) {
         self.spawn_restored_panes(session_id);
 
-        self.active_id = Some(session_id.to_string());
-        self.stack.set_visible_child_name(session_id);
-        self.sidebar.set_active(session_id);
-        self.notification_store.borrow_mut().mark_read(session_id);
-        self.notify_state_changed();
-
-        if let Some(sv) = self.split_views.get(session_id)
-            && let Some(vt) = sv.focused_terminal() {
-                vt.grab_focus();
+        match self.split_layout.select_session(session_id) {
+            SelectOutcome::FocusedExisting if self.split_layout.is_split() => {
+                self.focus_visible_session(session_id, true);
             }
+            _ => {
+                self.sync_viewport(true);
+            }
+        }
+
+        self.notify_state_changed();
+    }
+
+    /// Open `session_id` alongside the currently focused session in split screen.
+    pub fn open_in_split(&mut self, session_id: &str, orientation: SplitOrientation) {
+        if self.find_session(session_id).is_none() {
+            return;
+        }
+
+        self.spawn_restored_panes(session_id);
+
+        match self.split_layout.split_with_session(session_id, orientation) {
+            SplitOutcome::FocusedExisting => {
+                self.focus_visible_session(session_id, true);
+            }
+            SplitOutcome::Rebuilt => {
+                self.sync_viewport(true);
+            }
+        }
+
+        self.notify_state_changed();
+    }
+
+    /// Close a split slot by ID without terminating its underlying session.
+    pub fn close_split_slot(&mut self, slot_id: &str) {
+        if self.split_layout.close_slot(slot_id).is_some() {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
+    }
+
+    /// Close the currently focused split slot without terminating its underlying session.
+    pub fn close_focused_split_slot(&mut self) {
+        if self.split_layout.close_focused_slot().is_some() {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -830,13 +1152,22 @@ impl SessionManager {
             .and_then(|sv| sv.focused_terminal())
     }
 
-    /// Navigate between split panes in the active session.
+    /// Navigate between split panes in the active session, crossing over into
+    /// adjacent split sessions when reaching the edge of internal panes.
     pub fn navigate_pane(&mut self, direction: Direction) {
         let Some(active_id) = self.active_id.clone() else { return };
-        let Some(sv) = self.split_views.get(&active_id) else { return };
 
-        if let Some(term) = sv.navigate(direction) {
+        if let Some(sv) = self.split_views.get(&active_id)
+            && let Some(term) = sv.navigate(direction)
+        {
             term.grab_focus();
+            return;
+        }
+
+        if self.split_layout.is_split()
+            && let Some(target_sid) = self.split_layout.navigate(direction)
+        {
+            self.focus_visible_session(&target_sid, true);
         }
     }
 
@@ -867,9 +1198,6 @@ impl SessionManager {
         let env_refs: Vec<(&str, &str)> = env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         sv.spawn_pane(&new_pane_id, cwd.as_deref(), &env_refs);
 
-        // Rebuild widget tree in the stack
-        sv.rebuild_in_stack(&mgr.stack, &active_id);
-
         // Wire title/CWD signals on the new terminal
         mgr.wire_vte_signals(&new_vt, &active_id, &new_pane_id);
 
@@ -878,6 +1206,9 @@ impl SessionManager {
         glib::idle_add_local_once(move || { vt.grab_focus(); });
 
         drop(mgr);
+
+        // Rebuild widget tree (either inside multi-session split or in stack)
+        self_ref.borrow_mut().rebuild_session_view(&active_id);
 
         // Wire child-exited, focus tracking, and bell (needs Rc<RefCell<Self>>)
         Self::wire_pane_child_exited(self_ref, &active_id, &new_pane_id, &new_vt);
@@ -908,14 +1239,14 @@ impl SessionManager {
 
             let debug_port = mgr.spawn_carbonyl_for(&new_vt, &active_id, url);
 
-            // Rebuild widget tree
-            sv.rebuild_in_stack(&mgr.stack, &active_id);
-
             // Wire title/CWD signals on the new terminal
             mgr.wire_vte_signals(&new_vt, &active_id, &new_pane_id);
 
             (active_id, new_pane_id, new_vt.clone(), debug_port)
         };
+
+        // Rebuild widget tree (either inside multi-session split or in stack)
+        self_ref.borrow_mut().rebuild_session_view(&active_id);
 
         // Focus the new pane
         let vt = new_vt.clone();
@@ -951,11 +1282,13 @@ impl SessionManager {
             return true; // Last pane — caller should destroy the session
         }
 
-        // Rebuild widget tree in the stack
-        sv.rebuild_in_stack(&self.stack, &active_id);
+        // Rebuild widget tree (either inside multi-session split or in stack)
+        self.rebuild_session_view(&active_id);
 
         // Focus the remaining terminal
-        if let Some(vt) = sv.focused_terminal() {
+        if let Some(sv) = self.split_views.get(&active_id)
+            && let Some(vt) = sv.focused_terminal()
+        {
             glib::idle_add_local_once(move || { vt.grab_focus(); });
         }
 
@@ -1114,10 +1447,8 @@ impl SessionManager {
 
         self.notify_state_changed();
 
-        // Rebuild widget tree in the stack
-        if let Some(sv) = self.split_views.get(session_id) {
-            sv.rebuild_in_stack(&self.stack, session_id);
-        }
+        // Rebuild widget tree (either inside multi-session split or in stack)
+        self.rebuild_session_view(session_id);
 
         // Only grab focus if this is the active session
         if self.active_id.as_deref() == Some(session_id)
@@ -1181,7 +1512,7 @@ impl SessionManager {
         focus_controller.connect_enter(move |_| {
             let Some(mgr) = mgr.upgrade() else { return };
 
-            if let Ok(m) = mgr.try_borrow() {
+            let needs_session_focus = if let Ok(m) = mgr.try_borrow() {
                 m.update_focused_pane(&sid, &pid);
 
                 // Update sidebar display based on focused pane type
@@ -1203,6 +1534,14 @@ impl SessionManager {
                         detect_branch_and_pr(&cwd_owned, &m.sidebar, &sid);
                     }
                 }
+
+                m.split_layout.is_split() && m.active_id.as_deref() != Some(sid.as_str())
+            } else {
+                false
+            };
+
+            if needs_session_focus && let Ok(mut m) = mgr.try_borrow_mut() {
+                m.focus_visible_session(&sid, false);
             }
         });
 

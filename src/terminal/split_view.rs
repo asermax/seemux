@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{Orientation, Paned, Stack, Widget};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     Left,
     Right,
@@ -249,7 +250,7 @@ impl SplitView {
     }
 
     /// Recursively detach all children from Paned widgets using set_start_child/set_end_child.
-    fn clear_paned_children(widget: &Widget) {
+    pub fn clear_paned_children(widget: &Widget) {
         let Some(paned) = widget.downcast_ref::<Paned>() else { return };
 
         if let Some(start) = paned.start_child() {

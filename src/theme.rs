@@ -137,6 +137,10 @@ paned > separator:hover {{
     background-color: {surface_active};
 }}
 
+.tab-row.split-visible:not(.active) {{
+    background-color: {surface_hover};
+}}
+
 .tab-row .active-indicator {{
     background-color: transparent;
     min-width: 3px;
@@ -146,6 +150,10 @@ paned > separator:hover {{
 
 .tab-row.active .active-indicator {{
     background-color: {accent};
+}}
+
+.tab-row.split-visible:not(.active) .active-indicator {{
+    background-color: alpha({accent}, 0.45);
 }}
 
 .tab-folder-icon {{
@@ -417,6 +425,49 @@ popover.menu modelbutton {{
 paned.sidebar-locked > separator {{
     min-width: 0;
     opacity: 0;
+}}
+
+/* Multi-session split screen */
+
+.session-slot {{
+    border: 1px solid {separator};
+}}
+
+.session-slot--focused {{
+    border: 1px solid {accent};
+}}
+
+.session-slot-header {{
+    background-color: {sidebar_bg};
+    border-bottom: 1px solid {separator};
+    padding: 2px 8px;
+    min-height: 22px;
+}}
+
+.session-slot-title {{
+    color: {text_secondary};
+    font-size: 11px;
+    font-weight: 500;
+}}
+
+.session-slot--focused .session-slot-title {{
+    color: {text_primary};
+}}
+
+.session-slot-close-btn {{
+    padding: 0 4px;
+    min-width: 18px;
+    min-height: 18px;
+    border-radius: 4px;
+    border: none;
+    background: none;
+    color: {text_muted};
+    font-size: 12px;
+}}
+
+.session-slot-close-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
 }}
 "#,
         name = s.name,
